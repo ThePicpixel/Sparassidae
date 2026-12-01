@@ -44,7 +44,11 @@ def doc_id(ind: Indicator) -> str:
 
 
 def to_doc(ind: Indicator, sync_run: str, now: datetime) -> dict:
-    indicator: dict = {"type": ind.type, "confidence": ind.confidence}
+    indicator: dict = {
+        "type": ind.type,
+        "confidence": ind.confidence,
+        "modified_at": ind.modified_at.isoformat(),
+    }
     if ind.type in ("ipv4-addr", "ipv6-addr"):
         indicator["ip"] = ind.value
     elif ind.type == "domain-name":

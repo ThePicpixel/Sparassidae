@@ -19,6 +19,7 @@ def test_ip_doc_shape():
     d = to_doc(ind, "run-1", NOW)
     assert d["threat"]["indicator"]["ip"] == "198.51.100.23"
     assert d["threat"]["indicator"]["type"] == "ipv4-addr"
+    assert d["threat"]["indicator"]["modified_at"] == "2026-12-01T12:00:00+00:00"
     assert d["threat"]["feed"]["name"] == "opencti"
     assert d["threat"]["indicator"]["marking"]["tlp"] == "CLEAR"
     assert d["event"] == {"kind": "enrichment", "category": ["threat"], "type": ["indicator"]}
