@@ -1208,9 +1208,8 @@ provider "elasticstack" {
     endpoints = [var.kibana_endpoint]
     username  = var.kibana_username
     password  = var.kibana_password
-    # The CA is self-signed. Either trust ca_file at the OS level, or set
-    # insecure = true here for a lab deployment.
-    # insecure = true
+    # Kibana's certificate is signed by the lab's self-signed CA.
+    ca_certs  = [var.ca_file]
   }
 }
 
