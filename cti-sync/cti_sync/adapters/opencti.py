@@ -31,7 +31,7 @@ query Indicators($first: Int, $after: ID, $filters: FilterGroup, $orderBy: Indic
 
 LOOKUP_QUERY = """
 query Lookup($pattern: Any!, $tlp: Any!) {
-  indicators(first: 1, filters: {mode: and, filters: [{key: ["pattern"], values: [$pattern], operator: eq}], filterGroups: []}) {
+  indicators(first: 50, filters: {mode: and, filters: [{key: ["pattern"], values: [$pattern], operator: eq}], filterGroups: []}) {
     edges { node { id pattern } }
   }
   markingDefinitions(first: 1, filters: {mode: and, filters: [{key: ["definition"], values: [$tlp], operator: eq}], filterGroups: []}) {

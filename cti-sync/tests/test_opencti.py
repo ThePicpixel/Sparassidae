@@ -78,8 +78,13 @@ def create_transport(existing, sent, no_marking=False):
             return httpx.Response(200, json={"data": {"labelAdd": {"id": "L-" + body["variables"]["input"]["value"], "value": "x"}}})
         if "indicatorAdd" in q:
             return httpx.Response(200, json={"data": {"indicatorAdd": {"id": "new"}}})
-        pat = existing if isinstance(existing, str) else "[ipv4-addr:value = '198.51.100.23']"
-        edges = [{"node": {"id": "i1", "pattern": pat}}] if existing else []
+        if isinstance(existing, list):
+            pats = existing
+        elif isinstance(existing, str):
+            pats = [existing]
+        else:
+            pats = ["[ipv4-addr:value = '198.51.100.23']"] if existing else []
+        edges = [{"node": {"id": f"i{n}", "pattern": p}} for n, p in enumerate(pats)]
         marks = [] if no_marking else [{"node": {"id": "M-clear"}}]
         return httpx.Response(200, json={"data": {"indicators": {"edges": edges}, "markingDefinitions": {"edges": marks}}})
 
@@ -131,4 +136,11 @@ def test_create_indicator_missing_tlp_marking_raises():
     a = OpenCTIAdapter(URL, "tok", transport=create_transport(False, sent, no_marking=True))
     with pytest.raises(RuntimeError, match="TLP:CLEAR"):
         a.create_indicator("198.51.100.23", "ipv4-addr", ["lab-seed"])
-    assert not any("Add" in b["query"] for b in sent)
+    assert not any("labelAdd" in b["query"] or "indicatorAdd" in b["query"] for b in sent)
+
+
+def test_create_indicator_exact_match_as_second_edge_is_found():
+    sent = []
+    t = create_transport(["[ipv4-addr:value = '198.51.100.230']", "[ipv4-addr:value = '198.51.100.23']"], sent)
+    assert OpenCTIAdapter(URL, "tok", transport=t).create_indicator("198.51.100.23", "ipv4-addr", ["lab-seed"]) is False
+    assert not any("labelAdd" in b["query"] or "indicatorAdd" in b["query"] for b in sent)
