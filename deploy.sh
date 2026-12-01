@@ -409,6 +409,13 @@ load_cti_config() {
   CTI_TYPE="$(resolve CTI_TYPE             "")"
   CTI_URL="$(resolve CTI_URL               "")"
   CTI_SYNC_VERSION="$(resolve CTI_SYNC_VERSION dev)"
+  # cti-sync tuning, read from .env or the environment and kept in .env.
+  CTI_SYNC_INTERVAL="$(resolve CTI_SYNC_INTERVAL 900)"
+  CTI_FULL_RESYNC="$(resolve CTI_FULL_RESYNC     86400)"
+  YETI_TAGS="$(resolve YETI_TAGS                 "")"
+  [[ "$CTI_SYNC_INTERVAL" =~ ^[1-9][0-9]*$ ]] || die "CTI_SYNC_INTERVAL must be a positive number of seconds"
+  [[ "$CTI_FULL_RESYNC" =~ ^[1-9][0-9]*$ ]]   || die "CTI_FULL_RESYNC must be a positive number of seconds"
+  [[ "$YETI_TAGS" =~ ^[A-Za-z0-9._:,\ -]*$ ]] || die "YETI_TAGS may only contain letters, digits, spaces and . _ : , -"
 
   case "$CTI_MODE" in
     none) ;;
@@ -574,6 +581,9 @@ CTI_TYPE="${CTI_TYPE}"
 CTI_URL="${CTI_URL}"
 CTI_SYNC_VERSION="${CTI_SYNC_VERSION}"
 CTI_SYNC_PASSWORD="${CTI_SYNC_PASSWORD}"
+CTI_SYNC_INTERVAL="${CTI_SYNC_INTERVAL}"
+CTI_FULL_RESYNC="${CTI_FULL_RESYNC}"
+YETI_TAGS="${YETI_TAGS}"
 
 OPENCTI_VERSION="${OPENCTI_VERSION}"
 OPENCTI_ADMIN_EMAIL="${OPENCTI_ADMIN_EMAIL}"
