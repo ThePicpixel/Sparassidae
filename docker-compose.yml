@@ -120,7 +120,34 @@ services:
       - "127.0.0.1:9880:9880"
     mem_limit: 512m
 
+  # Pulls indicators from the CTI platform into ti-indicators. Only started
+  # when deploy.sh runs with --cti (profile "cti").
+  cti-sync:
+    profiles: [cti]
+    build:
+      context: ./cti-sync
+    image: local/cti-sync:${CTI_SYNC_VERSION}
+    container_name: cti-sync
+    restart: unless-stopped
+    depends_on:
+      es01:
+        condition: service_healthy
+    environment:
+      - CTI_PLATFORM=${CTI_TYPE}
+      - CTI_URL=${CTI_URL}
+      - ES_URL=https://es01:9200
+      - ES_USER=cti_sync
+      - ES_PASSWORD=${CTI_SYNC_PASSWORD}
+      - ES_CA=/certs/ca/ca.crt
+      # The platform token is a file (secrets/cti_token), never an env var.
+    volumes:
+      - ./certs:/certs:ro${SELINUX_LABEL}
+      - ./secrets/cti_token:/run/secrets/cti_token:ro${SELINUX_LABEL}
+      - ctisyncstate:/state
+    mem_limit: 256m
+
 volumes:
   esdata:
   kibanadata:
   fluentdbuf:
+  ctisyncstate:

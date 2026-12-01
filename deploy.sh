@@ -9,6 +9,7 @@
 #   ./deploy.sh status      # health + endpoints
 #   ./deploy.sh creds       # print generated credentials
 #   ./deploy.sh clean       # tear down and wipe certs/secrets/volumes
+#   ./deploy.sh cti-seed --mocker-org PATH   # seed the CTI platform with lab data
 #
 set -Eeuo pipefail
 
@@ -69,7 +70,7 @@ require_env() {
 }
 
 usage() {
-  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
   cat <<'EOF'
 
 Options:
@@ -85,6 +86,12 @@ Options:
   --engine NAME           auto | docker | podman            (default: auto)
   --san NAME              extra DNS SAN on the certs (repeatable)
   --rotate-keys           re-issue the Terraform API key
+  --cti MODE              none | opencti | yeti | external  (default: none)
+  --cti-type TYPE         opencti | yeti   (external mode; bundled modes set it)
+  --cti-url URL           CTI platform base URL, as seen from the containers
+                          (external mode; bundled modes set it)
+  --cti-token-file FILE   platform API token, copied to secrets/cti_token (0600)
+  --mocker-org PATH       mocker org directory (cti-seed only)
   -y, --yes               don't prompt for confirmation
   -h, --help              this
 
@@ -95,10 +102,12 @@ EOF
 # ------------------------------------------------------------- arg parsing --
 CMD="up"
 case "${1:-}" in
-  up|provision|status|creds|clean) CMD="$1"; shift ;;
+  up|provision|status|creds|clean|cti-seed) CMD="$1"; shift ;;
   -h|--help) usage; exit 0 ;;
 esac
 
+# OPT_* are read indirectly by resolve(), which shellcheck cannot follow.
+# shellcheck disable=SC2034
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --password)     OPT_ELASTIC_PASSWORD="$2"; shift 2 ;;
@@ -113,6 +122,11 @@ while [[ $# -gt 0 ]]; do
     --engine)       OPT_ENGINE="$2";           shift 2 ;;
     --san)          EXTRA_SANS+=("$2");        shift 2 ;;
     --rotate-keys)  ROTATE_KEYS="yes";         shift ;;
+    --cti)          OPT_CTI_MODE="$2";         shift 2 ;;
+    --cti-type)     OPT_CTI_TYPE="$2";         shift 2 ;;
+    --cti-url)      OPT_CTI_URL="$2";          shift 2 ;;
+    --cti-token-file) OPT_CTI_TOKEN_FILE="$2"; shift 2 ;;
+    --mocker-org)   OPT_MOCKER_ORG="$2";       shift 2 ;;
     -y|--yes)       ASSUME_YES="yes";          shift ;;
     -h|--help)      usage; exit 0 ;;
     *) die "unknown option: $1 (try --help)" ;;
@@ -324,6 +338,7 @@ load_config() {
   KBN_SO_KEY="$(resolve KBN_SO_KEY         "$(gen_secret 48)")"
   KBN_REPORT_KEY="$(resolve KBN_REPORT_KEY "$(gen_secret 48)")"
   KBN_SEC_KEY="$(resolve KBN_SEC_KEY       "$(gen_secret 48)")"
+  CTI_SYNC_PASSWORD="$(resolve CTI_SYNC_PASSWORD "$(gen_secret 24)")"
 
   # Engine-derived, so a stale .env must never win over fresh detection.
   MEMORY_LOCK="${DETECTED_MEMORY_LOCK:-true}"
@@ -331,12 +346,65 @@ load_config() {
 
   local n
   for n in ELASTIC_PASSWORD KIBANA_PASSWORD FLUENTD_PASSWORD TERRAFORM_PASSWORD \
-           KBN_SO_KEY KBN_REPORT_KEY KBN_SEC_KEY; do
+           KBN_SO_KEY KBN_REPORT_KEY KBN_SEC_KEY CTI_SYNC_PASSWORD; do
     validate_secret "$n" "${!n}"
   done
 
   ES_IMAGE="docker.elastic.co/elasticsearch/elasticsearch:${STACK_VERSION}"
   KB_IMAGE="docker.elastic.co/kibana/kibana:${STACK_VERSION}"
+
+  load_cti_config
+
+  local -a prof
+  read -ra prof <<< "$(cti_profiles)"
+  if (( ${#prof[@]} > 0 )); then
+    COMPOSE+=("${prof[@]}")
+  fi
+}
+
+# CTI_MODE is none, a bundled platform (opencti, yeti) or external. Bundled
+# modes pin CTI_TYPE and CTI_URL to the in-network service.
+load_cti_config() {
+  CTI_MODE="$(resolve CTI_MODE             none)"
+  CTI_TYPE="$(resolve CTI_TYPE             "")"
+  CTI_URL="$(resolve CTI_URL               "")"
+  CTI_SYNC_VERSION="$(resolve CTI_SYNC_VERSION dev)"
+
+  case "$CTI_MODE" in
+    none) ;;
+    opencti) CTI_TYPE="opencti"; CTI_URL="http://opencti:8080" ;;
+    # The YETI adapter appends /api/v2 itself, so this is the bare base URL.
+    yeti)    CTI_TYPE="yeti";    CTI_URL="http://yeti-api:8000" ;;
+    external)
+      if [[ -z "$CTI_URL" || -z "$CTI_TYPE" ]] \
+         || [[ -z "${OPT_CTI_TOKEN_FILE:-}" && ! -f "$SECRETS_DIR/cti_token" ]]; then
+        die "external CTI needs --cti-url, --cti-type and --cti-token-file"
+      fi
+      case "$CTI_TYPE" in
+        opencti|yeti) ;;
+        *) die "--cti-type must be opencti or yeti" ;;
+      esac
+      ;;
+    *) die "--cti must be none, opencti, yeti or external" ;;
+  esac
+
+  if [[ "$CTI_URL" == *['"'\'\\\$\`]* ]]; then
+    die "--cti-url cannot contain \" ' \\ \$ or \` -- these break .env parsing"
+  fi
+  if [[ -n "${OPT_CTI_TOKEN_FILE:-}" ]]; then
+    [[ -f "$OPT_CTI_TOKEN_FILE" && -r "$OPT_CTI_TOKEN_FILE" ]] \
+      || die "cannot read --cti-token-file $OPT_CTI_TOKEN_FILE"
+    [[ -s "$OPT_CTI_TOKEN_FILE" ]] || die "--cti-token-file $OPT_CTI_TOKEN_FILE is empty"
+  fi
+}
+
+# Echoes the compose --profile args for the current CTI_MODE.
+cti_profiles() {
+  case "$CTI_MODE" in
+    none)            ;;
+    opencti|yeti)    printf '%s\n' "--profile cti --profile $CTI_MODE" ;;
+    *)               printf '%s\n' "--profile cti" ;;
+  esac
 }
 
 write_env() {
@@ -366,6 +434,12 @@ TERRAFORM_PASSWORD="${TERRAFORM_PASSWORD}"
 KBN_SO_KEY="${KBN_SO_KEY}"
 KBN_REPORT_KEY="${KBN_REPORT_KEY}"
 KBN_SEC_KEY="${KBN_SEC_KEY}"
+
+CTI_MODE="${CTI_MODE}"
+CTI_TYPE="${CTI_TYPE}"
+CTI_URL="${CTI_URL}"
+CTI_SYNC_VERSION="${CTI_SYNC_VERSION}"
+CTI_SYNC_PASSWORD="${CTI_SYNC_PASSWORD}"
 EOF
   )
   chmod 600 "$ENV_FILE"
@@ -461,6 +535,37 @@ gen_keystores() {
   fi
 }
 
+# cti-sync runs as uid 10001, and the token must stay 0600, so hand the file to
+# that uid from inside a container (it maps to a subuid under rootless podman).
+# Only touched when --cti-token-file is given; the token is never printed.
+install_cti_token() {
+  [[ -n "${OPT_CTI_TOKEN_FILE:-}" ]] || return 0
+  if [[ "$CTI_MODE" != "external" ]]; then
+    warn "--cti-token-file is only used with --cti external; ignoring it"
+    return 0
+  fi
+  mkdir -p "$SECRETS_DIR"
+  (
+  umask 077
+  rm -f "$SECRETS_DIR/cti_token"
+  cp "$OPT_CTI_TOKEN_FILE" "$SECRETS_DIR/cti_token"
+  )
+  chmod 600 "$SECRETS_DIR/cti_token"
+  "${RUNTIME[@]}" run --rm -u 0 -v "$SECRETS_DIR:/secrets${MOUNT_OPT:-}" "$ES_IMAGE" \
+    sh -c 'chown 10001:10001 /secrets/cti_token && chmod 600 /secrets/cti_token'
+  log "installed secrets/cti_token (0600, owned by the cti-sync uid)"
+}
+
+# Hook for bundled platforms: Tasks 8 (opencti) and 10 (yeti) start their
+# stack here and write secrets/cti_token. Nothing to do for external.
+cti_bundled_up() {
+  case "$CTI_MODE" in
+    opencti) : ;;  # TODO(task 8): bundled OpenCTI
+    yeti)    : ;;  # TODO(task 10): bundled YETI
+    *)       : ;;
+  esac
+}
+
 # ------------------------------------------------------------- 5. bring-up --
 wait_healthy() {
   local svc="$1" tries="${2:-90}" i status cid
@@ -543,7 +648,7 @@ provision() {
   check_response "role dac_terraform" "$(es_api PUT /_security/role/dac_terraform '{
     "cluster": ["monitor","manage_index_templates","manage_ilm","manage_pipeline","manage_transform","manage_enrich"],
     "indices": [{
-      "names": [".alerts-security*",".siem-signals-*",".lists-*",".items-*","logs-*","fluentd-*"],
+      "names": [".alerts-security*",".siem-signals-*",".lists-*",".items-*","logs-*","fluentd-*","ti-*"],
       "privileges": ["all"]
     }],
     "applications": [{
@@ -559,8 +664,33 @@ provision() {
     \"full_name\": \"Terraform detection-as-code\"
   }")" || true
 
+  if [[ "$CTI_MODE" != "none" ]]; then
+    provision_cti_sync
+  fi
+
   provision_api_key
   write_outputs
+}
+
+# -- CTI sync: writes ti-* and executes enrich policies ---------------------
+# No auto_configure/create_index: Terraform owns the ti-indicators index.
+provision_cti_sync() {
+  local esc_cti
+  esc_cti="$(json_escape "$CTI_SYNC_PASSWORD")"
+
+  check_response "role cti_sync" "$(es_api PUT /_security/role/cti_sync '{
+    "cluster": ["monitor","manage_enrich"],
+    "indices": [{
+      "names": ["ti-*"],
+      "privileges": ["create_doc","index","write","delete","read","view_index_metadata"]
+    }]
+  }')" || true
+
+  check_response "user cti_sync" "$(es_api PUT /_security/user/cti_sync "{
+    \"password\": \"${esc_cti}\",
+    \"roles\": [\"cti_sync\"],
+    \"full_name\": \"CTI indicator sync\"
+  }")" || true
 }
 
 provision_api_key() {
@@ -585,7 +715,7 @@ provision_api_key() {
       "dac_terraform": {
         "cluster": ["monitor","manage_index_templates","manage_ilm","manage_pipeline","manage_transform","manage_enrich"],
         "indices": [{
-          "names": [".alerts-security*",".siem-signals-*",".lists-*",".items-*","logs-*","fluentd-*"],
+          "names": [".alerts-security*",".siem-signals-*",".lists-*",".items-*","logs-*","fluentd-*","ti-*"],
           "privileges": ["all"]
         }]
       }
@@ -718,6 +848,17 @@ EOF
 EOF
   chmod 644 "$OUT_DIR/fluentd/forward-client.conf"
 
+  local cti_block=""
+  if [[ "$CTI_MODE" != "none" ]]; then
+    cti_block="
+CTI
+  mode            ${CTI_MODE}
+  platform        ${CTI_TYPE}
+  url             ${CTI_URL}
+  cti_sync        ${CTI_SYNC_PASSWORD}     (role: cti_sync)
+"
+  fi
+
   cat > "$OUT_DIR/credentials.txt" <<EOF
 Elastic single-node stack - generated $(date -u +%Y-%m-%dT%H:%M:%SZ)
 
@@ -735,7 +876,7 @@ Accounts
 
 Terraform API key (Elasticsearch provider block)
   ${TF_API_KEY:-<not issued>}
-
+${cti_block}
 Quick check
   curl --cacert ${CERTS_DIR}/ca/ca.crt -u elastic:'${ELASTIC_PASSWORD}' \\
     https://localhost:${ES_PORT}/_cluster/health?pretty
@@ -756,6 +897,7 @@ do_up() {
 
   step "Building keystores"
   gen_keystores
+  install_cti_token
 
   step "Starting Elasticsearch"
   "${COMPOSE[@]}" up -d es01
@@ -766,6 +908,12 @@ do_up() {
   step "Starting Kibana and Fluentd"
   "${COMPOSE[@]}" up -d kibana fluentd
   wait_healthy kibana 150
+
+  if [[ "$CTI_MODE" != "none" ]]; then
+    step "Starting CTI sync (${CTI_MODE})"
+    cti_bundled_up
+    "${COMPOSE[@]}" up -d --build cti-sync
+  fi
 
   step "Done"
   printf '  Kibana         %shttps://localhost:%s%s\n' "$c_grn" "$KIBANA_PORT" "$c_off"
@@ -799,7 +947,8 @@ do_clean() {
     read -r -p "Type 'destroy' to confirm: " reply
     [[ "$reply" == "destroy" ]] || die "aborted"
   fi
-  "${COMPOSE[@]}" down -v --remove-orphans || true
+  # Every CTI profile, whatever the mode, so their containers and volumes go too.
+  "${COMPOSE[@]}" --profile cti --profile opencti --profile yeti down -v --remove-orphans || true
   # Files chowned to uid 1000 inside a rootless container land on the host as
   # a subuid the invoking user cannot unlink, so unshare the namespace first.
   rm -f "$SCRIPT_DIR/compose.override.yml"
@@ -812,10 +961,18 @@ do_clean() {
   log "clean"
 }
 
+do_cti_seed() {
+  [[ -n "${OPT_MOCKER_ORG:-}" ]] || die "cti-seed needs --mocker-org PATH"
+  [[ -d "$OPT_MOCKER_ORG" ]] || die "--mocker-org $OPT_MOCKER_ORG is not a directory"
+  require_env
+  die "cti-seed: not implemented yet"
+}
+
 case "$CMD" in
   up)        do_up ;;
   provision) require_env; preflight; write_overrides; load_config; write_env; provision ;;
   status)    require_env; detect_engine; detect_rootless; write_overrides; do_status ;;
   creds)     require_env; do_creds ;;
   clean)     detect_engine; detect_selinux; do_clean ;;
+  cti-seed)  do_cti_seed ;;
 esac
