@@ -52,7 +52,9 @@ class IndicatorStore:
         if not self._index_ok:
             self.ensure_index()  # never let a bulk request auto-create the index
         body = "".join(json.dumps(x, separators=(",", ":")) + "\n" for x in lines)
-        r = self.client.post("/_bulk", content=body, headers={"Content-Type": "application/x-ndjson"})
+        # wait_for: the enrich policies run right after, and must see these writes.
+        r = self.client.post("/_bulk", params={"refresh": "wait_for"}, content=body,
+                             headers={"Content-Type": "application/x-ndjson"})
         r.raise_for_status()
         return r.json()
 

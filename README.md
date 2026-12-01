@@ -11,6 +11,7 @@ chmod +x deploy.sh                       # once, after download
 ./deploy.sh status
 ./deploy.sh creds
 ./deploy.sh clean
+./deploy.sh up --cti yeti                # optional: bundled threat-intel platform
 ```
 
 Everything is idempotent. Re-running `up` reuses existing certificates,
@@ -21,11 +22,13 @@ keystores and API keys; `--rotate-keys` re-issues the Terraform key.
 | Path | Committed? | What |
 | --- | --- | --- |
 | `deploy.sh` | yes | The whole thing |
-| `docker-compose.yml` | yes | Three services |
+| `docker-compose.yml` | yes | Three services, plus the CTI ones behind profiles |
 | `fluentd/` | yes | Image + config |
+| `cti-sync/` | yes | Indicator sync from OpenCTI/YETI into `ti-indicators` |
+| `examples/terraform/cti/` | yes | Enrichment pipelines, enrich policies, indicator-match rule |
 | `.env` | no | Config and passwords, `0600` |
 | `certs/` | no | CA and PEM leaf certs |
-| `secrets/` | no | `elasticsearch.keystore`, `kibana.keystore` |
+| `secrets/` | no | `elasticsearch.keystore`, `kibana.keystore`, `cti_token` |
 | `out/` | no | Credentials and generated Terraform files |
 
 ## What the script does
@@ -101,6 +104,80 @@ docker run --log-driver=fluentd \
 
 `out/fluentd/forward-client.conf` is a ready-made config for shipping in from
 another host, alongside a copy of the CA.
+
+## CTI enrichment
+
+Optional. With `--cti`, a `cti-sync` container copies indicators from a
+threat-intel platform into the `ti-indicators` index, Fluentd events are
+enriched against them at ingest, and an indicator-match rule raises alerts.
+Without `--cti` the lab is exactly the three services above.
+
+```bash
+./deploy.sh up --cti opencti                       # bundled OpenCTI 6.9.29
+./deploy.sh up --cti yeti                          # bundled YETI 2.13.1
+./deploy.sh up --cti external --cti-type opencti \
+  --cti-url https://cti.example.lan --cti-token-file ./token
+./deploy.sh cti-seed --mocker-org ../Mocker/org.yaml
+```
+
+| Flag | What |
+| --- | --- |
+| `--cti MODE` | `none` (default), `opencti`, `yeti` or `external` |
+| `--cti-type TYPE` | `opencti` or `yeti`; external mode only, bundled modes set it |
+| `--cti-url URL` | Platform base URL as seen from the containers; external mode only |
+| `--cti-token-file FILE` | API token, copied to `secrets/cti_token` (`0600`); external mode only. Bundled modes write their own |
+| `--cti-feed-key KEY` | abuse.ch Auth-Key; turns on the ThreatFox and URLhaus connectors (`opencti` only) |
+
+`up` also adds `ti-indicators` to Kibana's `securitySolution:defaultThreatIndex`
+advanced setting, next to whatever is already there (by default `logs-ti_*`).
+
+**Nothing is enriched until you apply the Terraform example.** Terraform owns
+the `ti-indicators` index, the enrich policies, the ingest pipelines and the
+rule; `cti-sync` logs `ti-indicators missing; apply examples/terraform/cti`
+until then. See [`examples/terraform/cti/README.md`](examples/terraform/cti/README.md)
+— it works with `terraform` or `tofu`. Two things to do first:
+
+- The generated `out/terraform/provider.tf` needs `ca_certs = [var.ca_file]`
+  inside its `kibana { ... }` block, or the provider can't verify Kibana's
+  certificate. The example README shows where.
+- Labs deployed before CTI support existed issued a Terraform API key that
+  doesn't cover `ti-*`. Re-issue it with `./deploy.sh up --rotate-keys`, then
+  copy the new `out/terraform/secrets.auto.tfvars`.
+
+Removing the example needs a set order, because existing `fluentd-*` indices
+keep `cti-enrich` as their default pipeline: see the example README's
+[Teardown](examples/terraform/cti/README.md#teardown) section.
+
+**`cti-seed`** creates Mocker's attacker IPs (`network.attacker_ips` in its
+`org.yaml`) as indicators in the platform, labelled `lab-seed` and `mocker`,
+TLP:CLEAR. It runs a one-shot `cti-sync` container and is idempotent: the
+second run prints `seeded 0 new indicator(s)`. The indicators reach
+Elasticsearch on the next sync (every 15 min); `podman restart cti-sync` (or
+`docker restart cti-sync`) syncs now.
+
+Things worth knowing:
+
+- **Memory.** OpenCTI brings its own OpenSearch, Redis, RabbitMQ, MinIO,
+  a worker and connectors; the script warns below 8 GB free (it idles around
+  3 GB here). YETI idles around 1.5 GB; the script warns below 4 GB free.
+- **AVX.** YETI's ArangoDB 3.11 needs a CPU with AVX. Without it the script
+  falls back to ArangoDB 3.8.9 and says so.
+- **Plain HTTP inside.** `cti-sync` talks to a bundled platform over plain
+  HTTP on the compose network. The UIs are published on `127.0.0.1` only:
+  OpenCTI on <http://127.0.0.1:8080>, YETI on <http://127.0.0.1:8081>.
+  Logins are in `./deploy.sh creds`.
+- **External platforms on this host.** `localhost` inside `cti-sync` is the
+  container itself. Point `--cti-url` at `host.containers.internal` (Podman),
+  `host.docker.internal` (Docker Desktop) or the host's LAN IP.
+- **abuse.ch.** ThreatFox and URLhaus have required an Auth-Key since
+  21 Oct 2026, so those feeds stay off without `--cti-feed-key`. The key ends
+  up in the connector feed URL and can show up in the connectors' error logs.
+- **The token file.** `secrets/cti_token` belongs to the `cti-sync` uid
+  (10001). Under rootless Podman that is a subuid, so read it with
+  `podman unshare cat secrets/cti_token`.
+- **Switching modes.** `up --cti yeti` after `--cti opencti` (or the other
+  way) leaves the previous platform's containers running. Stop them with
+  `podman stop` / `docker stop`, or start over with `clean`.
 
 ## Podman (openSUSE Tumbleweed and friends)
 

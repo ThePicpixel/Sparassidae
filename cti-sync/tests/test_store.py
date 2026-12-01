@@ -59,6 +59,7 @@ def test_upsert_sends_ndjson_bulk_in_chunks():
     assert len(reqs) == 3
     for r in reqs:
         assert r.method == "POST" and r.url.path == "/_bulk"
+        assert r.url.params["refresh"] == "wait_for"
         assert r.headers["content-type"] == "application/x-ndjson"
         assert r.content.endswith(b"\n")
     lines = reqs[0].content.decode().splitlines()

@@ -130,7 +130,7 @@ Options:
   --cti-feed-key KEY      abuse.ch Auth-Key; enables the ThreatFox and URLhaus
                           connectors (--cti opencti only). The key is placed in
                           the connector feed URL and may appear in their error logs.
-  --mocker-org PATH       mocker org directory (cti-seed only)
+  --mocker-org PATH       mocker org.yaml (cti-seed only)
   -y, --yes               don't prompt for confirmation
   -h, --help              this
 
@@ -916,6 +916,67 @@ es_api() {
   fi
 }
 
+# Same idea for Kibana: curl runs in es01 (which holds the CA) against
+# https://kibana:5601. /api/kibana/settings is an internal API in 9.x, so it
+# wants the x-elastic-internal-origin header; POSTs also need kbn-xsrf.
+kibana_api() {
+  local method="$1" path="$2" body="${3:-}"
+  local hdrs="-H 'x-elastic-internal-origin: Kibana' -H 'kbn-xsrf: deploy.sh'"
+  if [[ -n "$body" ]]; then
+    printf '%s' "$body" | "${COMPOSE[@]}" exec -T -e EP="$ELASTIC_PASSWORD" es01 sh -c \
+      "curl -sS -X $method --cacert config/certs/ca/ca.crt -u \"elastic:\$EP\" $hdrs \
+       -H 'Content-Type: application/json' --data-binary @- 'https://kibana:5601$path'"
+  else
+    "${COMPOSE[@]}" exec -T -e EP="$ELASTIC_PASSWORD" es01 sh -c \
+      "curl -sS -X $method --cacert config/certs/ca/ca.crt -u \"elastic:\$EP\" $hdrs \
+       'https://kibana:5601$path'"
+  fi
+}
+
+# Adds ti-indicators to Kibana's securitySolution:defaultThreatIndex, keeping
+# whatever is there (Kibana's default, logs-ti_*, when nothing is set). Never
+# adds a duplicate. Index patterns hold no quotes or brackets, so the array is
+# picked out of the JSON with grep rather than adding a jq dependency.
+kibana_threat_index() {
+  local key="securitySolution:defaultThreatIndex" resp="" arr i
+  local -a cur=()
+  for ((i=0; i<15; i++)); do
+    resp="$(kibana_api GET /api/kibana/settings 2>/dev/null || true)"
+    [[ "$resp" == *'"settings"'* ]] && break
+    sleep 2
+  done
+  if [[ "$resp" != *'"settings"'* ]]; then
+    warn "could not read Kibana advanced settings; add ti-indicators to"
+    dim "Stack Management > Advanced Settings > ${key} by hand"
+    return 0
+  fi
+  arr="$(printf '%s' "$resp" | tr -d '\n' \
+    | grep -o "\"${key}\":{[^}]*\"userValue\":\[[^]]*\]" || true)"
+  if [[ -n "$arr" ]]; then
+    arr="${arr##*\"userValue\":}"
+    mapfile -t cur < <(printf '%s' "$arr" | grep -o '"[^"]*"' | tr -d '"')
+  else
+    cur=("logs-ti_*")
+  fi
+  local v
+  for v in "${cur[@]}"; do
+    if [[ "$v" == "ti-indicators" ]]; then
+      log "Kibana ${key} already includes ti-indicators"
+      return 0
+    fi
+  done
+  cur+=("ti-indicators")
+  local json="" sep=""
+  for v in "${cur[@]}"; do json+="${sep}\"$(json_escape "$v")\""; sep=","; done
+  resp="$(kibana_api POST /api/kibana/settings "{\"changes\":{\"${key}\":[${json}]}}" || true)"
+  if [[ "$resp" == *'"settings"'* ]] && [[ "$resp" == *'ti-indicators'* ]]; then
+    log "Kibana ${key} = [${json}]"
+  else
+    warn "could not update Kibana ${key}:"
+    dim "$resp"
+  fi
+}
+
 check_response() {
   local what="$1" resp="$2"
   if printf '%s' "$resp" | grep -q '"error"'; then
@@ -1241,6 +1302,7 @@ do_up() {
 
   if [[ "$CTI_MODE" != "none" ]]; then
     step "Starting CTI sync (${CTI_MODE})"
+    kibana_threat_index
     cti_bundled_up
     local -a recreate=()
     if [[ "$CTI_TOKEN_CHANGED" == "yes" ]]; then
@@ -1302,9 +1364,22 @@ do_clean() {
 
 do_cti_seed() {
   [[ -n "${OPT_MOCKER_ORG:-}" ]] || die "cti-seed needs --mocker-org PATH"
-  [[ -d "$OPT_MOCKER_ORG" ]] || die "--mocker-org $OPT_MOCKER_ORG is not a directory"
+  [[ -f "$OPT_MOCKER_ORG" && -r "$OPT_MOCKER_ORG" ]] \
+    || die "--mocker-org $OPT_MOCKER_ORG is not a readable file (mocker's org.yaml)"
   require_env
-  die "cti-seed: not implemented yet"
+  local org
+  org="$(realpath "$OPT_MOCKER_ORG")"
+  [[ "$org" != *[:,]* ]] || die "--mocker-org path cannot contain ':' or ',' (bind-mount syntax)"
+  detect_engine; detect_rootless; detect_selinux; write_overrides; load_config
+  [[ "$CTI_MODE" != "none" ]] \
+    || die "CTI is off -- run './deploy.sh up --cti opencti|yeti|external' first"
+  [[ -f "$SECRETS_DIR/cti_token" ]] || die "no secrets/cti_token -- run './deploy.sh up' first"
+  step "Seeding ${CTI_TYPE} (${CTI_URL}) from ${org}"
+  # One-shot cti-sync container, so the compose profiles and overrides apply;
+  # --no-deps because seeding talks to the platform only, not Elasticsearch.
+  "${COMPOSE[@]}" run --rm -T --no-deps \
+    -v "${org}:/seed/org.yaml:ro${SELINUX_LABEL}" \
+    cti-sync seed --mocker-org /seed/org.yaml
 }
 
 case "$CMD" in
