@@ -83,15 +83,24 @@ def run_once(
         stats.upserted = store.upsert(live)
     if revoked:
         stats.deleted += store.delete_ids(revoked)
+    full_done = full
     if full:
-        stats.deleted += store.delete_stale(adapter.platform, run_id)
+        if live and stats.upserted == len(live):
+            stats.deleted += store.delete_stale(adapter.platform, run_id)
+        else:
+            full_done = False
+            log.warning(
+                "skipping stale deletion and not advancing last_full: %s",
+                "full fetch returned no live indicators" if not live
+                else f"only {stats.upserted}/{len(live)} indicators were upserted",
+            )
     stats.deleted += store.delete_expired(now)
     stats.skipped = adapter.skipped
     if stats.upserted + stats.deleted > 0:
         stats.policies = store.execute_policies()
 
     cursor = max((i.modified_at for i in items), default=state.cursor)
-    return SyncState(cursor=cursor, last_full=now if full else state.last_full), stats
+    return SyncState(cursor=cursor, last_full=now if full_done else state.last_full), stats
 
 
 def run_forever(

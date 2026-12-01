@@ -87,7 +87,7 @@ def test_incremental_uses_cursor():
 
 
 def test_full_after_interval():
-    a, s = FakeAdapter(), FakeStore()
+    a, s = FakeAdapter([ind("1", T1)]), FakeStore()
     run_once(a, s, SyncState(T1, NOW - timedelta(hours=25)), NOW, FULL, "r")
     assert a.since is None and "delete_stale" in s.names()
 
@@ -176,3 +176,25 @@ def test_state_roundtrip_and_corrupt(tmp_path):
     assert load_state(p) == SyncState()
     p.write_text(json.dumps({"cursor": "garbage"}))
     assert load_state(p) == SyncState()
+
+
+def test_full_run_short_upsert_keeps_stale_and_last_full(caplog):
+    class Short(FakeStore):
+        def upsert(self, docs):
+            super().upsert(docs)
+            return 1
+
+    s = Short()
+    st, _ = run_once(FakeAdapter([ind("1", T1), ind("2", T2)]), s, SyncState(), NOW, FULL, "r")
+    assert "delete_stale" not in s.names()
+    assert st.last_full is None and st.cursor == T2
+    assert "skipping stale deletion" in caplog.text
+
+
+def test_full_run_empty_fetch_keeps_stale_and_last_full(caplog):
+    s = FakeStore()
+    old = NOW - timedelta(hours=30)
+    st, _ = run_once(FakeAdapter(), s, SyncState(T1, old), NOW, FULL, "r")
+    assert "delete_stale" not in s.names()
+    assert st.last_full == old
+    assert "skipping stale deletion" in caplog.text

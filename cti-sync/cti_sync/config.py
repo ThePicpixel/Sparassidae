@@ -21,9 +21,11 @@ class Config:
     yeti_tags: tuple[str, ...] = ()
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str]) -> "Config":
-        def req(key: str) -> str:
+    def from_env(cls, environ: Mapping[str, str], require_es: bool = True) -> "Config":
+        def req(key: str, needed: bool = True) -> str:
             val = environ.get(key)
+            if not val and not needed:
+                return ""
             if not val:
                 raise ValueError(f"missing required environment variable {key}")
             return val
@@ -34,10 +36,10 @@ class Config:
             platform=req("CTI_PLATFORM"),
             cti_url=req("CTI_URL"),
             token=token,
-            es_url=req("ES_URL"),
-            es_user=req("ES_USER"),
-            es_password=req("ES_PASSWORD"),
-            es_ca=req("ES_CA"),
+            es_url=req("ES_URL", require_es),
+            es_user=req("ES_USER", require_es),
+            es_password=req("ES_PASSWORD", require_es),
+            es_ca=req("ES_CA", require_es),
             interval=int(environ.get("CTI_SYNC_INTERVAL", 900)),
             full_resync=int(environ.get("CTI_FULL_RESYNC", 86400)),
             state_path=Path(environ.get("CTI_STATE", "/state/state.json")),

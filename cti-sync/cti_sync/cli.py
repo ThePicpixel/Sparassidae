@@ -21,10 +21,11 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--mocker-org", required=True, type=Path, help="path to the mocker org.yaml")
     args = parser.parse_args(argv)
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    cfg = Config.from_env(os.environ)
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if args.command == "run":
-        run_forever(cfg)
+        run_forever(Config.from_env(os.environ))
+        return 0
+    cfg = Config.from_env(os.environ, require_es=False)
     adapter = make_adapter(cfg.platform, cfg.cti_url, cfg.token, yeti_tags=cfg.yeti_tags)
     n = seed(adapter, load_mocker_attacker_ips(args.mocker_org))
     print(f"seeded {n} new indicator(s)")
