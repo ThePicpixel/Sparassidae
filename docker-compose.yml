@@ -468,9 +468,14 @@ services:
     depends_on:
       yeti-api:
         condition: service_healthy
+    environment:
+      # Exposes the container's DNS servers to the template as
+      # NGINX_LOCAL_RESOLVERS (official nginx entrypoint, 15-local-resolvers).
+      - NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
     volumes:
-      # Upstream's nginx.conf with the API at yeti-api instead of api.
-      - ./yeti-nginx.conf:/etc/nginx/conf.d/default.conf:ro${SELINUX_LABEL}
+      # Upstream's nginx.conf with the API at yeti-api instead of api; rendered
+      # by the entrypoint into conf.d/default.conf.
+      - ./yeti-nginx.conf:/etc/nginx/templates/default.conf.template:ro${SELINUX_LABEL}
     ports:
       - "127.0.0.1:8081:80"
     mem_limit: 128m

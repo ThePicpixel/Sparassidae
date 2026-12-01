@@ -811,33 +811,47 @@ yeti_token_valid() {
   esac
 }
 
-# Creates the YETI admin (YETI_ADMIN_PASSWORD) with YETI's CLI, which also mints
-# an API key, and installs that key as secrets/cti_token. If the admin already
-# exists (its token file was lost), its "default" key is re-issued instead,
-# which revokes the old one. The CLI output holds the key, so it is captured,
-# never printed; the password goes in by env name, not host argv.
+# Creates the YETI admin (YETI_ADMIN_PASSWORD) and mints its API key, as
+# YETI's `yetictl create-user --admin` does, then installs the key as
+# secrets/cti_token. If the admin already exists (its token file was lost), its
+# "default" key is re-issued instead, which revokes the old one. Python reads
+# the password from its environment, so no secret is ever a command-line
+# argument (container processes show up in the host's process table); errors
+# print a fixed message and the exception type only. The output holds the key,
+# so it is captured, never printed.
 yeti_mint_token() {
   local cid out key
   cid="$("${COMPOSE[@]}" ps -q yeti-api)"
   [[ -n "$cid" ]] || die "yeti-api is not running"
-  # shellcheck disable=SC2016
   out="$(YETI_ADMIN_PW="$YETI_ADMIN_PASSWORD" "${RUNTIME[@]}" exec -e YETI_ADMIN_PW "$cid" \
-    sh -c 'uv run python yetictl/cli.py create-user admin "$YETI_ADMIN_PW" --admin' 2>&1 || true)"
-  if [[ "$out" != *"API key: admin:"* && "$out" == *"already exists"* ]]; then
-    log "YETI user admin exists; re-issuing its API key"
-    out="$("${RUNTIME[@]}" exec "$cid" uv run python -c '
-from core.schemas.user import UserSensitive
-u = UserSensitive.find(username="admin")
-print("API key: admin:" + u.create_api_key("default"))' 2>&1 || true)"
-  fi
+    uv run python -c '
+import os, sys
+try:
+    from core.schemas import rbac
+    from core.schemas.user import UserSensitive
+    user = UserSensitive.find(username="admin")
+    if user:
+        print("re-issuing the API key of existing YETI user admin", file=sys.stderr)
+    else:
+        user = UserSensitive(username="admin", admin=True)
+        user.set_password(os.environ.pop("YETI_ADMIN_PW"))
+        user = user.save()
+        rbac.assign_default_groups(user)
+    print("API key: admin:" + user.create_api_key("default"))
+except Exception as e:
+    print("YETI admin/API key creation failed: " + type(e).__name__, file=sys.stderr)
+    sys.exit(1)' 2>&1 || true)"
   if [[ "$out" != *"API key: admin:"* ]]; then
     printf '%s\n' "$out" | tail -n 5 >&2
     die "could not create the YETI admin user and API key"
   fi
+  if [[ "$out" == *"re-issuing the API key"* ]]; then
+    log "YETI user admin exists; re-issued its API key"
+  fi
   key="${out##*API key: admin:}"
   key="${key%%[[:space:]]*}"
   [[ "$key" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] \
-    || die "YETI's CLI did not return an API key in the expected form"
+    || die "YETI did not return an API key in the expected form"
   install_bundled_token "YETI API key" "$key"
 }
 
