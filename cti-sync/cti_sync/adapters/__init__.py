@@ -33,4 +33,8 @@ def make_adapter(
         from cti_sync.adapters.opencti import OpenCTIAdapter
 
         return OpenCTIAdapter(url, token, transport=transport)
+    if platform == "yeti":
+        from cti_sync.adapters.yeti import YetiAdapter
+
+        return YetiAdapter(url, token, transport=transport, tag_filter=yeti_tags)
     raise ValueError(f"unknown platform: {platform!r}")
