@@ -32,7 +32,7 @@ query Indicators($first: Int, $after: ID, $filters: FilterGroup, $orderBy: Indic
 LOOKUP_QUERY = """
 query Lookup($pattern: Any!, $tlp: Any!) {
   indicators(first: 1, filters: {mode: and, filters: [{key: ["pattern"], values: [$pattern], operator: eq}], filterGroups: []}) {
-    edges { node { id } }
+    edges { node { id pattern } }
   }
   markingDefinitions(first: 1, filters: {mode: and, filters: [{key: ["definition"], values: [$tlp], operator: eq}], filterGroups: []}) {
     edges { node { id } }
@@ -164,9 +164,12 @@ class OpenCTIAdapter:
         escaped = value.replace("\\", "\\\\").replace("'", "\\'")
         pattern = f"[{type}:value = '{escaped}']"
         found = self._gql(LOOKUP_QUERY, {"pattern": pattern, "tlp": TLP_LABEL})
-        if found["indicators"]["edges"]:
+        # Client-side exact match: the server-side filter may be fuzzy.
+        if any((e["node"].get("pattern") == pattern) for e in found["indicators"]["edges"]):
             return False
         markings = [e["node"]["id"] for e in found["markingDefinitions"]["edges"]]
+        if not markings:
+            raise RuntimeError(f"OpenCTI marking definition {TLP_LABEL} not found; cannot seed indicator")
         label_ids = [
             self._gql(LABEL_ADD_MUTATION, {"input": {"value": lab}})["labelAdd"]["id"]
             for lab in labels

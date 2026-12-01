@@ -69,7 +69,7 @@ def test_fetch_sends_bearer_and_since_filter():
     assert cap[1][1]["variables"]["after"] == "c-3"
 
 
-def create_transport(existing, sent):
+def create_transport(existing, sent, no_marking=False):
     def handler(req):
         body = json.loads(req.content)
         q = body["query"]
@@ -78,8 +78,10 @@ def create_transport(existing, sent):
             return httpx.Response(200, json={"data": {"labelAdd": {"id": "L-" + body["variables"]["input"]["value"], "value": "x"}}})
         if "indicatorAdd" in q:
             return httpx.Response(200, json={"data": {"indicatorAdd": {"id": "new"}}})
-        edges = [{"node": {"id": "i1"}}] if existing else []
-        return httpx.Response(200, json={"data": {"indicators": {"edges": edges}, "markingDefinitions": {"edges": [{"node": {"id": "M-clear"}}]}}})
+        pat = existing if isinstance(existing, str) else "[ipv4-addr:value = '198.51.100.23']"
+        edges = [{"node": {"id": "i1", "pattern": pat}}] if existing else []
+        marks = [] if no_marking else [{"node": {"id": "M-clear"}}]
+        return httpx.Response(200, json={"data": {"indicators": {"edges": edges}, "markingDefinitions": {"edges": marks}}})
 
     return httpx.MockTransport(handler)
 
@@ -115,3 +117,18 @@ def test_make_adapter():
     assert make_adapter("opencti", URL, "t").platform == "opencti"
     with pytest.raises(ValueError):
         make_adapter("nope", URL, "t")
+
+
+def test_create_indicator_fuzzy_lookup_match_still_creates():
+    sent = []
+    t = create_transport("[ipv4-addr:value = '198.51.100.230']", sent)
+    assert OpenCTIAdapter(URL, "tok", transport=t).create_indicator("198.51.100.23", "ipv4-addr", ["lab-seed"]) is True
+    assert any("indicatorAdd" in b["query"] for b in sent)
+
+
+def test_create_indicator_missing_tlp_marking_raises():
+    sent = []
+    a = OpenCTIAdapter(URL, "tok", transport=create_transport(False, sent, no_marking=True))
+    with pytest.raises(RuntimeError, match="TLP:CLEAR"):
+        a.create_indicator("198.51.100.23", "ipv4-addr", ["lab-seed"])
+    assert not any("Add" in b["query"] for b in sent)
