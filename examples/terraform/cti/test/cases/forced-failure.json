@@ -1,0 +1,10 @@
+{
+  "index": "fluentd-mocker-network-flow-2026.12.01",
+  "source": {"id.orig_h": "10.0.1.5", "id.resp_h": "198.51.100.23", "_tmp_cti": "occupied"},
+  "expect": {
+    ".cti.enrich_error|type": "string",
+    "has(\"_tmp_cti\")": false,
+    ".\"id.resp_h\"": "198.51.100.23",
+    ".destination.ip": "198.51.100.23"
+  }
+}

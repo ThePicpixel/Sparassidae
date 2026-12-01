@@ -1,0 +1,7 @@
+{
+  "index": "fluentd-test.event-2026.12.01",
+  "source": {"message": "hello"},
+  "expect": {
+    ".": {"message": "hello"}
+  }
+}

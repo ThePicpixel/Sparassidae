@@ -1,0 +1,11 @@
+{
+  "index": "fluentd-mocker-aws-cloudtrail-2026.12.01",
+  "source": {"eventName": "PutObject", "eventSource": "s3.amazonaws.com", "sourceIPAddress": "s3.amazonaws.com"},
+  "expect": {
+    ".source": null,
+    ".sourceIPAddress": "s3.amazonaws.com",
+    ".threat": null,
+    ".tags": null,
+    ".cti.enrich_error": null
+  }
+}

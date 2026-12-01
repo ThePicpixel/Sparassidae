@@ -1,0 +1,133 @@
+# CTI enrichment and indicator match (Terraform example)
+
+Creates everything Elasticsearch and Kibana need to use the indicators that
+`cti-sync` pulls from OpenCTI or YETI. Until this is applied, `cti-sync` logs
+`ti-indicators missing; apply examples/terraform/cti` and nothing is enriched.
+
+| File | What it creates |
+| --- | --- |
+| `indicators.tf` | `ti-indicators` index template (ECS `threat.indicator.*`, `dynamic: false`) and the index |
+| `enrich.tf` | Match enrich policies `ti-ip`, `ti-domain`, `ti-url`, `ti-hash-sha256`, `ti-hash-md5`, `ti-hash-sha1` |
+| `pipelines.tf`, `pipelines/*.json` | `cti-normalize-network-flow`, `cti-normalize-cloudtrail`, `cti-normalize-k8s-audit`, `cti-enrich` |
+| `fluentd_template.tf` | `fluentd-cti` template: `fluentd-*` indices get `index.default_pipeline = cti-enrich` |
+| `rules.tf` | `CTI - IP indicator match` threat-match detection rule |
+| `test/` | `_simulate` cases for `cti-enrich` |
+
+## What happens to an event
+
+1. `cti-enrich` runs on every new `fluentd-*` document. Events from Mocker's
+   network flow, CloudTrail and Kubernetes audit indices first go through a
+   normalizer that **copies** the native IP fields into ECS `source.ip` /
+   `destination.ip` (and ports for flows). Native fields are never renamed or
+   removed. A value that is not an IP (for example CloudTrail's
+   `sourceIPAddress: s3.amazonaws.com`) leaves the ECS field unset.
+2. `source.ip`, `destination.ip`, `url.domain`, `dns.question.name`,
+   `url.full` and `file.hash.*` are looked up in the enrich indices.
+3. Each hit becomes an entry in `threat.enrichments[]` (`indicator`, `feed`,
+   `matched.{atomic,field,type}`) and the event gets the tag `cti-match`.
+4. Enrichment never blocks ingestion. Any failure is recorded in
+   `cti.enrich_error` and the document is indexed anyway.
+
+The template only applies to indices created after the apply. Fluentd writes
+daily indices, so existing `fluentd-*` indices are enriched from the next day
+(or delete today's index if it only holds test data).
+
+## Apply
+
+Run from this directory. Works with `terraform` or `tofu` (OpenTofu).
+
+```sh
+cp ../../../out/terraform/provider.tf ../../../out/terraform/secrets.auto.tfvars .
+```
+
+The lab CA is private. Tell the Kibana provider block to trust it by adding
+this line inside `kibana { ... }` in the copied `provider.tf`:
+
+```hcl
+    ca_certs = [var.ca_file]
+```
+
+(Setting `insecure = true` there instead also works, but skips TLS
+verification.) The copied files hold secrets and are git-ignored, as are
+`.terraform/`, the lock file and state.
+
+```sh
+terraform init && terraform apply     # or: tofu init && tofu apply
+```
+
+The detection rule needs `elastic/elasticstack` 0.11.18 or later (the first
+release with `elasticstack_kibana_security_detection_rule`). The `~> 0.11`
+constraint in `provider.tf` resolves to the newest 0.x release on a fresh
+`init`; tested with 0.17.0.
+
+After the apply, `cti-sync` writes indicators on its next cycle. To trigger
+it now: `podman restart cti-sync` (or `docker restart cti-sync`).
+
+## Test the pipeline
+
+`test/simulate.sh` posts each `test/cases/*.json` to
+`_ingest/pipeline/cti-enrich/_simulate` and checks the result with `jq`. It
+prints `PASS <case>` or `FAIL <case> <jq path>` and exits non-zero on any
+failure.
+
+```sh
+test/simulate.sh https://localhost:9200 ../../../certs/ca/ca.crt elastic "$PASS"
+# or keep the password off the command line:
+ES_PASSWORD="$PASS" test/simulate.sh https://localhost:9200 ../../../certs/ca/ca.crt elastic
+```
+
+The hit cases need two test indicators, `198.51.100.23` and `198.51.100.47`.
+Seed them, refresh the `ti-ip` enrich index, run the tests, then remove them:
+
+```sh
+CA=../../../certs/ca/ca.crt; ES=https://localhost:9200
+# a curl config file keeps the password out of `ps`:  user = "elastic:<password>"
+RC=./curlrc.local; chmod 600 "$RC"
+
+for ip in 198.51.100.23 198.51.100.47; do
+  curl -s -K "$RC" --cacert "$CA" -H 'Content-Type: application/json' \
+    -X PUT "$ES/ti-indicators/_doc/test:manual:$ip?refresh=true" -d '{
+      "@timestamp": "2026-12-01T00:00:00Z",
+      "threat": {"indicator": {"type": "ipv4-addr", "ip": "'"$ip"'",
+                 "confidence": "High", "modified_at": "2026-12-01T00:00:00Z"},
+                 "feed": {"name": "test"}},
+      "cti": {"platform": "test", "source_id": "manual", "sync_run": "manual"}}'
+done
+curl -s -K "$RC" --cacert "$CA" -X POST "$ES/_enrich/policy/ti-ip/_execute"
+
+ES_PASSWORD="$PASS" test/simulate.sh "$ES" "$CA" elastic
+
+# clean up
+curl -s -K "$RC" --cacert "$CA" -H 'Content-Type: application/json' \
+  -X POST "$ES/ti-indicators/_delete_by_query?refresh=true" \
+  -d '{"query": {"term": {"cti.platform": "test"}}}'
+curl -s -K "$RC" --cacert "$CA" -X POST "$ES/_enrich/policy/ti-ip/_execute"
+rm -f "$RC"
+```
+
+Live check through Fluentd (with the test indicators still present):
+
+```sh
+curl -X POST -d 'json={"id.orig_h":"10.0.1.5","id.resp_h":"198.51.100.23"}' \
+  http://localhost:9880/mocker-network-flow
+# ~10 s later
+curl -s -K "$RC" --cacert "$CA" "$ES/fluentd-mocker-network-flow-*/_search?q=tags:cti-match"
+```
+
+## Notes
+
+- Fluentd delivers Zeek-style keys such as `id.orig_h` with a literal dot in
+  the key name. Ingest field paths can't address those, so
+  `cti-normalize-network-flow` stages them under a temporary `_cti_norm`
+  object with a short script before converting. It also accepts the nested
+  `id.orig_h` form.
+- `fluentd-cti` types `source.ip`, `destination.ip` and `threat.enrichments`
+  with dynamic templates, not fixed properties. A fixed `source` object
+  would reject records whose `source` is a string, such as Docker's fluentd
+  log driver output (`"source": "stdout"`).
+- Elasticsearch refuses to delete an enrich policy that a pipeline still
+  uses. If a change forces a policy to be replaced, remove `cti-enrich` from
+  the configuration and apply first, or `terraform destroy` and re-apply.
+- `terraform destroy` removes `ti-indicators` and the indicators in it
+  (`deletion_protection = false`). `cti-sync` refills it on its next full
+  resync after a re-apply.

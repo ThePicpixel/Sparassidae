@@ -1,0 +1,23 @@
+{
+  "description": "Copy Zeek-style network flow fields (id.orig_h, id.resp_h, id.orig_p, id.resp_p) into ECS source.*/destination.*. Native fields are left untouched.",
+  "processors": [
+    {
+      "script": {
+        "tag": "stage-flow-fields",
+        "description": "Fluentd delivers the Zeek keys with literal dots (\"id.orig_h\"), which ingest field paths cannot address. Stage them under _cti_norm so convert can read them; also accepts the nested id.{orig_h,...} form.",
+        "lang": "painless",
+        "source": "Map n = new HashMap(); for (String k : params.keys) { def v = ctx['id.' + k]; if (v == null && ctx.id instanceof Map) { v = ctx.id[k]; } if (v != null) { n[k] = v; } } if (!n.isEmpty()) { ctx._cti_norm = n; }",
+        "params": {"keys": ["orig_h", "resp_h", "orig_p", "resp_p"]}
+      }
+    },
+    {"convert": {"field": "_cti_norm.orig_h", "target_field": "source.ip", "type": "ip", "ignore_missing": true, "ignore_failure": true}},
+    {"convert": {"field": "_cti_norm.resp_h", "target_field": "destination.ip", "type": "ip", "ignore_missing": true, "ignore_failure": true}},
+    {"convert": {"field": "_cti_norm.orig_p", "target_field": "source.port", "type": "integer", "ignore_missing": true, "ignore_failure": true}},
+    {"convert": {"field": "_cti_norm.resp_p", "target_field": "destination.port", "type": "integer", "ignore_missing": true, "ignore_failure": true}},
+    {"remove": {"field": "_cti_norm", "ignore_missing": true}}
+  ],
+  "on_failure": [
+    {"set": {"field": "cti.enrich_error", "value": "{{ _ingest.on_failure_message }}", "ignore_failure": true}},
+    {"remove": {"field": "_cti_norm", "ignore_missing": true, "ignore_failure": true}}
+  ]
+}

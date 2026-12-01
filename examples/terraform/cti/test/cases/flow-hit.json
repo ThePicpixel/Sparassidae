@@ -1,0 +1,22 @@
+{
+  "index": "fluentd-mocker-network-flow-2026.12.01",
+  "source": {"id.orig_h": "10.0.1.5", "id.resp_h": "198.51.100.23", "id.orig_p": 51544, "id.resp_p": 443, "proto": "tcp"},
+  "expect": {
+    ".source.ip": "10.0.1.5",
+    ".destination.ip": "198.51.100.23",
+    ".source.port": 51544,
+    ".destination.port": 443,
+    ".tags|index(\"cti-match\")!=null": true,
+    ".threat.enrichments|length": 1,
+    ".threat.enrichments[0].matched.field": "destination.ip",
+    ".threat.enrichments[0].matched.atomic": "198.51.100.23",
+    ".threat.enrichments[0].matched.type": "indicator_match_rule",
+    ".threat.enrichments[0].indicator.ip": "198.51.100.23",
+    ".threat.enrichments[0].feed.name": "test",
+    "has(\"id.resp_h\")": true,
+    "has(\"id.orig_h\")": true,
+    "has(\"_tmp_cti\")": false,
+    "has(\"_cti_norm\")": false,
+    ".cti.enrich_error": null
+  }
+}

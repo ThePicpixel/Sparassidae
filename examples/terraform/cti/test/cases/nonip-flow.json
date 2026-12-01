@@ -1,0 +1,11 @@
+{
+  "index": "fluentd-mocker-network-flow-2026.12.01",
+  "source": {"id.orig_h": "garbage", "id.resp_p": "not-a-port"},
+  "expect": {
+    ".source": null,
+    ".destination": null,
+    ".\"id.orig_h\"": "garbage",
+    ".threat": null,
+    ".cti.enrich_error": null
+  }
+}

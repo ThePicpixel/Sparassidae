@@ -1,0 +1,7 @@
+{
+  "index": "fluentd-docker.web-2026.12.01",
+  "source": {"source": "stdout", "log": "GET / 200", "container_name": "/web"},
+  "expect": {
+    ".": {"source": "stdout", "log": "GET / 200", "container_name": "/web"}
+  }
+}

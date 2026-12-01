@@ -1,0 +1,12 @@
+# Copied from out/terraform for a local run: contains secrets / lab wiring.
+provider.tf
+secrets.auto.tfvars
+*.tfvars
+# Terraform / OpenTofu working state.
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+crash.log
+# Local curl config holding a password (see README).
+curlrc.local

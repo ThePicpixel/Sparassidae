@@ -1,0 +1,9 @@
+{
+  "description": "Copy the first Kubernetes audit sourceIPs entry into ECS source.ip when it parses as an IP. The native field is left untouched.",
+  "processors": [
+    {"convert": {"field": "sourceIPs.0", "target_field": "source.ip", "type": "ip", "ignore_missing": true, "ignore_failure": true}}
+  ],
+  "on_failure": [
+    {"set": {"field": "cti.enrich_error", "value": "{{ _ingest.on_failure_message }}", "ignore_failure": true}}
+  ]
+}

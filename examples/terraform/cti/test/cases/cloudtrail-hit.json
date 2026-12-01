@@ -1,0 +1,13 @@
+{
+  "index": "fluentd-mocker-aws-cloudtrail-2026.12.01",
+  "source": {"eventName": "GetObject", "eventSource": "s3.amazonaws.com", "sourceIPAddress": "198.51.100.47"},
+  "expect": {
+    ".source.ip": "198.51.100.47",
+    ".sourceIPAddress": "198.51.100.47",
+    ".tags|index(\"cti-match\")!=null": true,
+    ".threat.enrichments[0].matched.field": "source.ip",
+    ".threat.enrichments[0].matched.atomic": "198.51.100.47",
+    ".threat.enrichments[0].indicator.ip": "198.51.100.47",
+    ".cti.enrich_error": null
+  }
+}

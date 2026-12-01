@@ -1,0 +1,9 @@
+{
+  "description": "Copy CloudTrail sourceIPAddress into ECS source.ip when it parses as an IP (CloudTrail puts service names such as s3.amazonaws.com there). The native field is left untouched.",
+  "processors": [
+    {"convert": {"field": "sourceIPAddress", "target_field": "source.ip", "type": "ip", "ignore_missing": true, "ignore_failure": true}}
+  ],
+  "on_failure": [
+    {"set": {"field": "cti.enrich_error", "value": "{{ _ingest.on_failure_message }}", "ignore_failure": true}}
+  ]
+}

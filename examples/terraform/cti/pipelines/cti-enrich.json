@@ -1,0 +1,144 @@
+{
+  "description": "CTI enrichment for fluentd-* events: normalize Mocker sources into ECS, look up indicators from ti-indicators, record hits in threat.enrichments and tag them cti-match. Never rejects a document.",
+  "processors": [
+    {
+      "pipeline": {
+        "tag": "dispatch-cti-normalize-network-flow",
+        "name": "cti-normalize-network-flow",
+        "if": "ctx._index != null && ctx._index.startsWith('fluentd-mocker-network-flow-')"
+      }
+    },
+    {
+      "pipeline": {
+        "tag": "dispatch-cti-normalize-cloudtrail",
+        "name": "cti-normalize-cloudtrail",
+        "if": "ctx._index != null && ctx._index.startsWith('fluentd-mocker-aws-cloudtrail-')"
+      }
+    },
+    {
+      "pipeline": {
+        "tag": "dispatch-cti-normalize-k8s-audit",
+        "name": "cti-normalize-k8s-audit",
+        "if": "ctx._index != null && ctx._index.startsWith('fluentd-mocker-k8s-audit-')"
+      }
+    },
+    {
+      "enrich": {
+        "tag": "enrich-source_ip",
+        "field": "source.ip",
+        "policy_name": "ti-ip",
+        "target_field": "_tmp_cti.source_ip",
+        "ignore_missing": true
+      }
+    },
+    {
+      "enrich": {
+        "tag": "enrich-destination_ip",
+        "field": "destination.ip",
+        "policy_name": "ti-ip",
+        "target_field": "_tmp_cti.destination_ip",
+        "ignore_missing": true
+      }
+    },
+    {
+      "enrich": {
+        "tag": "enrich-url_domain",
+        "field": "url.domain",
+        "policy_name": "ti-domain",
+        "target_field": "_tmp_cti.url_domain",
+        "ignore_missing": true
+      }
+    },
+    {
+      "enrich": {
+        "tag": "enrich-dns_question_name",
+        "field": "dns.question.name",
+        "policy_name": "ti-domain",
+        "target_field": "_tmp_cti.dns_question_name",
+        "ignore_missing": true
+      }
+    },
+    {
+      "enrich": {
+        "tag": "enrich-url_full",
+        "field": "url.full",
+        "policy_name": "ti-url",
+        "target_field": "_tmp_cti.url_full",
+        "ignore_missing": true
+      }
+    },
+    {
+      "enrich": {
+        "tag": "enrich-file_hash_sha256",
+        "field": "file.hash.sha256",
+        "policy_name": "ti-hash-sha256",
+        "target_field": "_tmp_cti.file_hash_sha256",
+        "ignore_missing": true
+      }
+    },
+    {
+      "enrich": {
+        "tag": "enrich-file_hash_md5",
+        "field": "file.hash.md5",
+        "policy_name": "ti-hash-md5",
+        "target_field": "_tmp_cti.file_hash_md5",
+        "ignore_missing": true
+      }
+    },
+    {
+      "enrich": {
+        "tag": "enrich-file_hash_sha1",
+        "field": "file.hash.sha1",
+        "policy_name": "ti-hash-sha1",
+        "target_field": "_tmp_cti.file_hash_sha1",
+        "ignore_missing": true
+      }
+    },
+    {
+      "script": {
+        "tag": "cti-hits-to-threat-enrichments",
+        "lang": "painless",
+        "source": "// Turn each enrich hit under _tmp_cti into an ECS threat.enrichments entry.\ndef hits = ctx.remove('_tmp_cti');\nif (!(hits instanceof Map) || hits.isEmpty()) { return; }\nList found = new ArrayList();\nfor (String key : params.order) {\n  def hit = hits[key];\n  if (!(hit instanceof Map)) { continue; }\n  String path = params.fields[key];\n  // Event value that matched: walk the dotted path, then fall back to a\n  // literal dotted key.\n  def atomic = ctx;\n  for (String part : path.splitOnToken('.')) {\n    if (atomic instanceof Map) { atomic = atomic[part]; } else { atomic = null; break; }\n  }\n  if (atomic == null) { atomic = ctx[path]; }\n  def t = hit.threat instanceof Map ? hit.threat : new HashMap();\n  Map entry = new HashMap();\n  entry.indicator = t.indicator;\n  entry.feed = t.feed;\n  entry.matched = ['atomic': atomic, 'field': path, 'type': 'indicator_match_rule'];\n  found.add(entry);\n}\nif (found.isEmpty()) { return; }\nif (ctx.threat == null) { ctx.threat = new HashMap(); }\ndef existing = ctx.threat.enrichments;\nList enrichments = new ArrayList();\nif (existing instanceof List) { enrichments.addAll(existing); } else if (existing != null) { enrichments.add(existing); }\nenrichments.addAll(found);\nctx.threat.enrichments = enrichments;\ndef tags = ctx.tags;\nList out = new ArrayList();\nif (tags instanceof List) { out.addAll(tags); } else if (tags != null) { out.add(tags); }\nif (!out.contains(params.tag)) { out.add(params.tag); }\nctx.tags = out;\n",
+        "params": {
+          "tag": "cti-match",
+          "order": [
+            "source_ip",
+            "destination_ip",
+            "url_domain",
+            "dns_question_name",
+            "url_full",
+            "file_hash_sha256",
+            "file_hash_md5",
+            "file_hash_sha1"
+          ],
+          "fields": {
+            "source_ip": "source.ip",
+            "destination_ip": "destination.ip",
+            "url_domain": "url.domain",
+            "dns_question_name": "dns.question.name",
+            "url_full": "url.full",
+            "file_hash_sha256": "file.hash.sha256",
+            "file_hash_md5": "file.hash.md5",
+            "file_hash_sha1": "file.hash.sha1"
+          }
+        }
+      }
+    }
+  ],
+  "on_failure": [
+    {
+      "set": {
+        "field": "cti.enrich_error",
+        "value": "{{ _ingest.on_failure_message }}",
+        "ignore_failure": true
+      }
+    },
+    {
+      "remove": {
+        "field": "_tmp_cti",
+        "ignore_missing": true,
+        "ignore_failure": true
+      }
+    }
+  ]
+}
