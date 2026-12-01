@@ -198,8 +198,8 @@ services:
     container_name: opencti-rabbitmq
     restart: unless-stopped
     environment:
-      - RABBITMQ_DEFAULT_USER=${OPENCTI_RABBITMQ_USER}
-      - RABBITMQ_DEFAULT_PASS=${OPENCTI_RABBITMQ_PASSWORD}
+      - RABBITMQ_DEFAULT_USER=${OPENCTI_RABBITMQ_USER:-}
+      - RABBITMQ_DEFAULT_PASS=${OPENCTI_RABBITMQ_PASSWORD:-}
       - RABBITMQ_NODENAME=rabbit01@localhost
       # Upstream's rabbitmq.conf (max_message_size, consumer_timeout), as args.
       - RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-rabbit max_message_size 536870912 -rabbit consumer_timeout 86400000
@@ -207,10 +207,13 @@ services:
       - opencti_amqp:/var/lib/rabbitmq
     mem_limit: 512m
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # As the server user: run as root, an early probe would create a root-owned
+      # .erlang.cookie in HOME (/var/lib/rabbitmq) that the server can't read.
+      test: ["CMD", "gosu", "rabbitmq", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 15s
       timeout: 30s
       retries: 30
+      start_period: 30s
 
   # minio/minio is gone from Docker Hub; upstream switched to the pgsty/silo fork
   # (same MINIO_* variables, command and mc healthcheck).
@@ -221,8 +224,8 @@ services:
     restart: unless-stopped
     command: server /data
     environment:
-      - MINIO_ROOT_USER=${OPENCTI_MINIO_USER}
-      - MINIO_ROOT_PASSWORD=${OPENCTI_MINIO_PASSWORD}
+      - MINIO_ROOT_USER=${OPENCTI_MINIO_USER:-}
+      - MINIO_ROOT_PASSWORD=${OPENCTI_MINIO_PASSWORD:-}
     volumes:
       - opencti_s3:/data
     mem_limit: 256m
@@ -234,7 +237,7 @@ services:
 
   opencti:
     profiles: [opencti]
-    image: opencti/platform:${OPENCTI_VERSION}
+    image: opencti/platform:${OPENCTI_VERSION:-}
     container_name: opencti
     restart: unless-stopped
     depends_on:
@@ -250,10 +253,10 @@ services:
       - NODE_OPTIONS=--max-old-space-size=1536
       - APP__PORT=8080
       - APP__BASE_URL=http://localhost:8080
-      - APP__ADMIN__EMAIL=${OPENCTI_ADMIN_EMAIL}
-      - APP__ADMIN__PASSWORD=${OPENCTI_ADMIN_PASSWORD}
-      - APP__ADMIN__TOKEN=${OPENCTI_ADMIN_TOKEN}
-      - APP__HEALTH_ACCESS_KEY=${OPENCTI_HEALTHCHECK_KEY}
+      - APP__ADMIN__EMAIL=${OPENCTI_ADMIN_EMAIL:-}
+      - APP__ADMIN__PASSWORD=${OPENCTI_ADMIN_PASSWORD:-}
+      - APP__ADMIN__TOKEN=${OPENCTI_ADMIN_TOKEN:-}
+      - APP__HEALTH_ACCESS_KEY=${OPENCTI_HEALTHCHECK_KEY:-}
       - REDIS__HOSTNAME=opencti-redis
       - REDIS__PORT=6379
       # Cap the live stream so Redis stays inside its mem_limit.
@@ -264,14 +267,14 @@ services:
       - MINIO__ENDPOINT=opencti-minio
       - MINIO__PORT=9000
       - MINIO__USE_SSL=false
-      - MINIO__ACCESS_KEY=${OPENCTI_MINIO_USER}
-      - MINIO__SECRET_KEY=${OPENCTI_MINIO_PASSWORD}
+      - MINIO__ACCESS_KEY=${OPENCTI_MINIO_USER:-}
+      - MINIO__SECRET_KEY=${OPENCTI_MINIO_PASSWORD:-}
       - RABBITMQ__HOSTNAME=opencti-rabbitmq
       - RABBITMQ__PORT=5672
       - RABBITMQ__PORT_MANAGEMENT=15672
       - RABBITMQ__MANAGEMENT_SSL=false
-      - RABBITMQ__USERNAME=${OPENCTI_RABBITMQ_USER}
-      - RABBITMQ__PASSWORD=${OPENCTI_RABBITMQ_PASSWORD}
+      - RABBITMQ__USERNAME=${OPENCTI_RABBITMQ_USER:-}
+      - RABBITMQ__PASSWORD=${OPENCTI_RABBITMQ_PASSWORD:-}
       - SMTP__HOSTNAME=localhost
       - SMTP__PORT=25
       - PROVIDERS__LOCAL__STRATEGY=LocalStrategy
@@ -289,7 +292,7 @@ services:
 
   opencti-worker:
     profiles: [opencti]
-    image: opencti/worker:${OPENCTI_VERSION}
+    image: opencti/worker:${OPENCTI_VERSION:-}
     container_name: opencti-worker
     restart: unless-stopped
     depends_on:
@@ -297,13 +300,13 @@ services:
         condition: service_healthy
     environment:
       - OPENCTI_URL=http://opencti:8080
-      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN}
+      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN:-}
       - WORKER_LOG_LEVEL=info
     mem_limit: 512m
 
   opencti-connector-mitre:
     profiles: [opencti]
-    image: opencti/connector-mitre:${OPENCTI_VERSION}
+    image: opencti/connector-mitre:${OPENCTI_VERSION:-}
     container_name: opencti-connector-mitre
     restart: unless-stopped
     depends_on:
@@ -311,8 +314,8 @@ services:
         condition: service_healthy
     environment:
       - OPENCTI_URL=http://opencti:8080
-      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN}
-      - CONNECTOR_ID=${OPENCTI_CONNECTOR_MITRE_ID}
+      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN:-}
+      - CONNECTOR_ID=${OPENCTI_CONNECTOR_MITRE_ID:-}
       - CONNECTOR_AUTO_CREATE_SERVICE_ACCOUNT=true
       - CONNECTOR_AUTO_CREATE_SERVICE_ACCOUNT_CONFIDENCE_LEVEL=75
       - CONNECTOR_LOG_LEVEL=error
@@ -324,7 +327,7 @@ services:
   # only added by deploy.sh when ABUSECH_AUTH_KEY is set (--cti-feed-key).
   opencti-connector-threatfox:
     profiles: [opencti-abusech]
-    image: opencti/connector-threatfox:${OPENCTI_VERSION}
+    image: opencti/connector-threatfox:${OPENCTI_VERSION:-}
     container_name: opencti-connector-threatfox
     restart: unless-stopped
     depends_on:
@@ -332,20 +335,20 @@ services:
         condition: service_healthy
     environment:
       - OPENCTI_URL=http://opencti:8080
-      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN}
-      - CONNECTOR_ID=${OPENCTI_CONNECTOR_THREATFOX_ID}
+      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN:-}
+      - CONNECTOR_ID=${OPENCTI_CONNECTOR_THREATFOX_ID:-}
       - CONNECTOR_NAME=Abuse.ch | ThreatFox
       - CONNECTOR_SCOPE=ThreatFox
       - CONNECTOR_LOG_LEVEL=error
       - THREATFOX_INTERVAL=1
-      - THREATFOX_CSV_URL=https://threatfox-api.abuse.ch/v2/files/exports/${ABUSECH_AUTH_KEY}/recent.csv
+      - THREATFOX_CSV_URL=https://threatfox-api.abuse.ch/v2/files/exports/${ABUSECH_AUTH_KEY:-}/recent.csv
       - THREATFOX_IMPORT_OFFLINE=false
       - THREATFOX_CREATE_INDICATORS=true
     mem_limit: 384m
 
   opencti-connector-urlhaus:
     profiles: [opencti-abusech]
-    image: opencti/connector-urlhaus:${OPENCTI_VERSION}
+    image: opencti/connector-urlhaus:${OPENCTI_VERSION:-}
     container_name: opencti-connector-urlhaus
     restart: unless-stopped
     depends_on:
@@ -353,13 +356,13 @@ services:
         condition: service_healthy
     environment:
       - OPENCTI_URL=http://opencti:8080
-      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN}
-      - CONNECTOR_ID=${OPENCTI_CONNECTOR_URLHAUS_ID}
+      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN:-}
+      - CONNECTOR_ID=${OPENCTI_CONNECTOR_URLHAUS_ID:-}
       - CONNECTOR_NAME=Abuse.ch URLhaus
       - CONNECTOR_SCOPE=urlhaus
       - CONNECTOR_LOG_LEVEL=error
       - CONNECTOR_DURATION_PERIOD=PT6H
-      - URLHAUS_CSV_URL=https://urlhaus-api.abuse.ch/v2/files/exports/${ABUSECH_AUTH_KEY}/recent.csv
+      - URLHAUS_CSV_URL=https://urlhaus-api.abuse.ch/v2/files/exports/${ABUSECH_AUTH_KEY:-}/recent.csv
       - URLHAUS_IMPORT_OFFLINE=false
       - URLHAUS_THREATS_FROM_LABELS=true
     mem_limit: 384m

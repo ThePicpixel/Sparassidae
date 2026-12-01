@@ -57,9 +57,21 @@ gen_secret() (
 gen_uuid() {
   if [[ -r /proc/sys/kernel/random/uuid ]]; then
     cat /proc/sys/kernel/random/uuid
-  else
+  elif command -v python3 >/dev/null 2>&1; then
     python3 -c 'import uuid; print(uuid.uuid4())'
+  else
+    gen_uuid_bash
   fi
+}
+
+# Pure-bash fallback: 16 random bytes with the v4 version and RFC 4122
+# variant bits set.
+gen_uuid_bash() {
+  local -a b
+  read -ra b <<< "$(od -An -tx1 -N16 /dev/urandom | tr -s ' \n' '  ')"
+  b[6]="$(printf '%02x' $(( (16#${b[6]} & 0x0f) | 0x40 )))"
+  b[8]="$(printf '%02x' $(( (16#${b[8]} & 0x3f) | 0x80 )))"
+  printf '%s%s%s%s-%s%s-%s%s-%s%s-%s%s%s%s%s%s\n' "${b[@]}"
 }
 
 validate_uuid4() {
@@ -110,7 +122,8 @@ Options:
                           (external mode; bundled modes set it)
   --cti-token-file FILE   platform API token, copied to secrets/cti_token (0600)
   --cti-feed-key KEY      abuse.ch Auth-Key; enables the ThreatFox and URLhaus
-                          connectors (--cti opencti only)
+                          connectors (--cti opencti only). The key is placed in
+                          the connector feed URL and may appear in their error logs.
   --mocker-org PATH       mocker org directory (cti-seed only)
   -y, --yes               don't prompt for confirmation
   -h, --help              this
@@ -421,9 +434,25 @@ load_cti_config() {
   load_opencti_config
 }
 
-# Bundled OpenCTI settings. Resolved in every mode, so .env keeps them stable
-# across mode switches and Compose never sees the variables unset.
+# Bundled OpenCTI settings. Generated and validated only in opencti mode; other
+# modes carry whatever .env already holds (possibly nothing) through untouched,
+# and the compose file reads them as ${VAR:-}.
 load_opencti_config() {
+  if [[ "$CTI_MODE" != "opencti" ]]; then
+    local v
+    for v in OPENCTI_VERSION OPENCTI_ADMIN_EMAIL OPENCTI_ADMIN_PASSWORD \
+             OPENCTI_ADMIN_TOKEN OPENCTI_HEALTHCHECK_KEY OPENCTI_MINIO_USER \
+             OPENCTI_MINIO_PASSWORD OPENCTI_RABBITMQ_USER OPENCTI_RABBITMQ_PASSWORD \
+             OPENCTI_CONNECTOR_MITRE_ID OPENCTI_CONNECTOR_THREATFOX_ID \
+             OPENCTI_CONNECTOR_URLHAUS_ID ABUSECH_AUTH_KEY; do
+      printf -v "$v" '%s' "$(resolve "$v" "")"
+    done
+    if [[ -n "${OPT_ABUSECH_AUTH_KEY:-}" ]]; then
+      warn "--cti-feed-key is only used with --cti opencti; keeping it in .env for later"
+    fi
+    return 0
+  fi
+
   OPENCTI_VERSION="$(resolve OPENCTI_VERSION         "$DEF_OPENCTI_VERSION")"
   OPENCTI_ADMIN_EMAIL="$(resolve OPENCTI_ADMIN_EMAIL "admin@lab.local")"
   OPENCTI_ADMIN_PASSWORD="$(resolve OPENCTI_ADMIN_PASSWORD   "$(gen_secret 24)")"
@@ -453,9 +482,6 @@ load_opencti_config() {
   # Goes into the abuse.ch export URL path.
   if [[ -n "$ABUSECH_AUTH_KEY" && ! "$ABUSECH_AUTH_KEY" =~ ^[A-Za-z0-9_-]+$ ]]; then
     die "--cti-feed-key may only contain letters, digits, _ and -"
-  fi
-  if [[ -n "${OPT_ABUSECH_AUTH_KEY:-}" && "$CTI_MODE" != "opencti" ]]; then
-    warn "--cti-feed-key is only used with --cti opencti; keeping it in .env for later"
   fi
 }
 
