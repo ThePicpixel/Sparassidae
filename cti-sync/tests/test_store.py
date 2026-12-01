@@ -8,8 +8,13 @@ import pytest
 from cti_sync.store import POLICIES, IndexMissing, IndicatorStore, es_client
 
 
-def make(handler):
-    client = es_client("https://es01:9200", "cti_sync", "pw", "ca.pem", transport=httpx.MockTransport(handler))
+def make(handler, head_ok=True):
+    def wrapped(req):
+        if head_ok and req.method == "HEAD":
+            return httpx.Response(200)
+        return handler(req)
+
+    client = es_client("https://es01:9200", "cti_sync", "pw", "ca.pem", transport=httpx.MockTransport(wrapped))
     return IndicatorStore(client)
 
 
@@ -29,14 +34,14 @@ def test_es_client_config():
 
 
 def test_ensure_index_missing_raises():
-    s = make(lambda r: httpx.Response(404))
+    s = make(lambda r: httpx.Response(404), head_ok=False)
     with pytest.raises(IndexMissing):
         s.ensure_index()
 
 
 def test_ensure_index_ok():
     seen = []
-    s = make(lambda r: (seen.append((r.method, r.url.path)), httpx.Response(200))[1])
+    s = make(lambda r: (seen.append((r.method, r.url.path)), httpx.Response(200))[1], head_ok=False)
     s.ensure_index()
     assert seen == [("HEAD", "/ti-indicators")]
 
@@ -158,3 +163,31 @@ def test_5xx_raises():
     s = make(lambda r: httpx.Response(503))
     with pytest.raises(httpx.HTTPStatusError):
         s.upsert([("a", {})])
+
+
+def test_writes_raise_index_missing_without_bulk():
+    seen = []
+
+    def h(req):
+        seen.append(req.method)
+        return httpx.Response(404)
+
+    s = make(h, head_ok=False)
+    with pytest.raises(IndexMissing):
+        s.upsert([("a", {})])
+    with pytest.raises(IndexMissing):
+        s.delete_ids(["a"])
+    assert seen == ["HEAD", "HEAD"]
+
+
+def test_head_sent_once_across_upserts():
+    seen = []
+
+    def h(req):
+        seen.append(req.method)
+        return httpx.Response(200) if req.method == "HEAD" else bulk_ok(req)
+
+    s = make(h, head_ok=False)
+    s.upsert([("a", {})])
+    s.upsert([("b", {})])
+    assert seen == ["HEAD", "POST", "POST"]

@@ -39,20 +39,27 @@ class IndicatorStore:
     def __init__(self, client: httpx.Client, index: str = "ti-indicators"):
         self.client = client
         self.index = index
+        self._index_ok = False
 
     def ensure_index(self) -> None:
         r = self.client.head(f"/{self.index}")
         if r.status_code == 404:
             raise IndexMissing(self.index)
         r.raise_for_status()
+        self._index_ok = True
 
     def _bulk(self, lines: list[dict]) -> dict:
+        if not self._index_ok:
+            self.ensure_index()  # never let a bulk request auto-create the index
         body = "".join(json.dumps(x, separators=(",", ":")) + "\n" for x in lines)
         r = self.client.post("/_bulk", content=body, headers={"Content-Type": "application/x-ndjson"})
         r.raise_for_status()
         return r.json()
 
     def upsert(self, docs: Iterable[tuple[str, dict]]) -> int:
+        """Bulk index docs. Verifies the index exists once per store instance
+        (cached on success) before the first bulk request; raises IndexMissing
+        so a bulk write can never auto-create the index."""
         total = 0
         for chunk in _chunks(docs, CHUNK):
             lines: list[dict] = []
@@ -76,6 +83,7 @@ class IndicatorStore:
         return total
 
     def delete_ids(self, ids: Iterable[str]) -> int:
+        """Bulk delete ids. Same index-existence guard as upsert (IndexMissing)."""
         total = 0
         for chunk in _chunks(ids, CHUNK):
             res = self._bulk([{"delete": {"_index": self.index, "_id": i}} for i in chunk])
