@@ -1,0 +1,40 @@
+{
+  "data": {
+    "indicators": {
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "c-4"
+      },
+      "edges": [
+        {
+          "node": {
+            "id": "44444444-4444-4444-8444-444444444444",
+            "standard_id": "indicator--44444444-4444-4444-8444-444444444444",
+            "pattern_type": "stix",
+            "pattern": "[file:hashes.'SHA-256' = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']",
+            "valid_from": "2026-11-01T00:00:00.000Z",
+            "valid_until": null,
+            "revoked": false,
+            "x_opencti_score": 50,
+            "description": "fixture 44444444-4444-4444-8444-444444444444",
+            "updated_at": "2026-11-30T11:00:00.000Z",
+            "createdBy": {
+              "name": "Lab Feed"
+            },
+            "objectMarking": [
+              {
+                "definition": "TLP:AMBER"
+              }
+            ],
+            "objectLabel": [
+              {
+                "value": "lab-seed"
+              }
+            ]
+          },
+          "cursor": "c-44444444-4444-4444-8444-444444444444"
+        }
+      ]
+    }
+  }
+}
