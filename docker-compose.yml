@@ -218,11 +218,15 @@ services:
       retries: 30
       start_period: 30s
 
-  # minio/minio is gone from Docker Hub; upstream switched to the pgsty/silo fork
-  # (same MINIO_* variables, command and mc healthcheck).
+  # minio/minio is gone from Docker Hub. Upstream OpenCTI-Platform/docker
+  # replaced it with the pgsty/silo fork (same MINIO_* variables, command and
+  # mc healthcheck) in commit 18fdf85, "replace the MinIO image by pgsty/silo
+  # in the compose stacks (#606) (#607)", 2026-09-12, and uses silo:latest in
+  # docker-compose.opensearch.yml since. Pinned here to a release tag and its
+  # multi-arch index digest.
   opencti-minio:
     profiles: [opencti]
-    image: pgsty/silo:RELEASE.2026-10-26T00-00-00Z
+    image: pgsty/silo:RELEASE.2026-10-26T00-00-00Z@sha256:7bb2aff6b89efe1cb1303c10fc21d579447434ed06649ac9ec05a5e2dbf30ad7
     container_name: opencti-minio
     restart: unless-stopped
     command: server /data
