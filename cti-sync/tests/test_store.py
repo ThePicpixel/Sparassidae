@@ -116,7 +116,7 @@ def test_delete_stale_query():
     assert make(h).delete_stale("opencti", "run-2") == 7
     r = reqs[0]
     assert r.method == "POST" and r.url.path == "/ti-indicators/_delete_by_query"
-    assert r.url.query == b"conflicts=proceed"
+    assert r.url.query == b"conflicts=proceed&refresh=true"
     assert json.loads(r.content) == {"query": {"bool": {
         "filter": [{"term": {"cti.platform": "opencti"}}],
         "must_not": [{"term": {"cti.sync_run": "run-2"}}]}}}
@@ -132,7 +132,7 @@ def test_delete_expired_query():
     now = datetime(2026, 12, 1, tzinfo=timezone.utc)
     assert make(h).delete_expired(now) == 2
     assert json.loads(reqs[0].content) == {"query": {"range": {"cti.valid_until": {"lt": now.isoformat()}}}}
-    assert reqs[0].url.query == b"conflicts=proceed"
+    assert reqs[0].url.query == b"conflicts=proceed&refresh=true"
 
 
 def test_delete_by_query_404_returns_zero():

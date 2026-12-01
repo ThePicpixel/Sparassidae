@@ -95,7 +95,9 @@ class IndicatorStore:
         return total
 
     def _delete_by_query(self, query: dict) -> int:
-        r = self.client.post(f"/{self.index}/_delete_by_query", params={"conflicts": "proceed"},
+        # refresh: the enrich policies run right after, and must not see removed docs.
+        r = self.client.post(f"/{self.index}/_delete_by_query",
+                             params={"conflicts": "proceed", "refresh": "true"},
                              json={"query": query})
         if r.status_code == 404:
             return 0
