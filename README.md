@@ -175,9 +175,19 @@ Things worth knowing:
 - **The token file.** `secrets/cti_token` belongs to the `cti-sync` uid
   (10001). Under rootless Podman that is a subuid, so read it with
   `podman unshare cat secrets/cti_token`.
-- **Switching modes.** `up --cti yeti` after `--cti opencti` (or the other
-  way) leaves the previous platform's containers running. Stop them with
-  `podman stop` / `docker stop`, or start over with `clean`.
+- **Switching modes.** `up` stops and removes the containers of a platform
+  the new mode doesn't use: `--cti yeti` after `--cti opencti` removes
+  OpenCTI's, the reverse removes YETI's, and `--cti none` also removes
+  `cti-sync`. Volumes are kept, so switching back resumes with the old data
+  (`clean` removes them). Elasticsearch, Kibana and Fluentd are not touched.
+  `cti-sync` notices that the platform or URL changed and starts with a full
+  sync, which also deletes the previous platform's indicators from
+  `ti-indicators`.
+- **Forcing a full resync.** Normally not needed (see above, and every
+  `CTI_FULL_RESYNC` seconds). To force one now, delete the saved state and
+  restart: `podman exec cti-sync rm -f /state/state.json && podman restart
+  cti-sync` (or the `docker` equivalents). Removing the `cti-sync` container
+  and its `ctisyncstate` volume does the same.
 
 ## Podman (openSUSE Tumbleweed and friends)
 

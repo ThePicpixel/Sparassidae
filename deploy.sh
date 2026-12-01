@@ -752,6 +752,42 @@ install_bundled_token() {
   esac
 }
 
+# Services of CTI profiles the current mode does not use, one per line:
+# the other bundled platform(s), and cti-sync itself in mode none. The
+# abuse.ch connectors without a key are handled by opencti_up.
+cti_inactive_services() {
+  [[ "$CTI_MODE" == "none" ]] && echo cti-sync
+  if [[ "$CTI_MODE" != "opencti" ]]; then
+    printf '%s\n' opencti-connector-threatfox opencti-connector-urlhaus \
+      opencti-connector-mitre opencti-worker opencti \
+      opencti-minio opencti-rabbitmq opencti-redis opencti-search
+  fi
+  if [[ "$CTI_MODE" != "yeti" ]]; then
+    printf '%s\n' yeti-frontend yeti-tasks yeti-api yeti-redis yeti-arangodb
+  fi
+  return 0
+}
+
+# After a mode switch, stop and remove the containers the new mode no longer
+# uses. Named volumes are kept, so switching back resumes where it left off.
+# Only containers that exist are touched, so a fresh deploy is a no-op.
+cti_prune_inactive() {
+  local -a present=()
+  local svc
+  while IFS= read -r svc; do
+    # container_name equals the service name for every CTI service.
+    if "${RUNTIME[@]}" inspect --type container "$svc" >/dev/null 2>&1; then
+      present+=("$svc")
+    fi
+  done < <(cti_inactive_services)
+  (( ${#present[@]} > 0 )) || return 0
+  step "Removing CTI services this mode no longer uses (volumes kept)"
+  "${COMPOSE[@]}" --profile cti --profile opencti --profile opencti-abusech --profile yeti \
+    rm -sf "${present[@]}" \
+    || die "could not remove ${present[*]}"
+  log "removed ${present[*]}"
+}
+
 # Bundled OpenCTI: the platform (which pulls in its OpenSearch, Redis, RabbitMQ
 # and MinIO), then the worker and connectors once the platform is healthy.
 opencti_up() {
@@ -1299,6 +1335,8 @@ do_up() {
   step "Starting Kibana and Fluentd"
   "${COMPOSE[@]}" up -d kibana fluentd
   wait_healthy kibana 150
+
+  cti_prune_inactive
 
   if [[ "$CTI_MODE" != "none" ]]; then
     step "Starting CTI sync (${CTI_MODE})"
