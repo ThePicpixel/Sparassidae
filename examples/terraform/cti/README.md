@@ -40,16 +40,11 @@ Run from this directory. Works with `terraform` or `tofu` (OpenTofu).
 cp ../../../out/terraform/provider.tf ../../../out/terraform/secrets.auto.tfvars .
 ```
 
-The lab CA is private. Tell the Kibana provider block to trust it by adding
-this line inside `kibana { ... }` in the copied `provider.tf`:
-
-```hcl
-    ca_certs = [var.ca_file]
-```
-
-(Setting `insecure = true` there instead also works, but skips TLS
-verification.) The copied files hold secrets and are git-ignored, as are
-`.terraform/`, the lock file and state.
+The generated `provider.tf` already trusts the lab CA in both provider
+blocks (`ca_file` for Elasticsearch, `ca_certs` for Kibana). Labs deployed
+before that was added need `ca_certs = [var.ca_file]` inside `kibana { ... }`,
+or a fresh copy after `./deploy.sh up`. The copied files hold secrets and are
+git-ignored, as are `.terraform/`, the lock file and state.
 
 ```sh
 terraform init && terraform apply     # or: tofu init && tofu apply
@@ -71,8 +66,7 @@ prints `PASS <case>` or `FAIL <case> <jq path>` and exits non-zero on any
 failure.
 
 ```sh
-test/simulate.sh https://localhost:9200 ../../../certs/ca/ca.crt elastic "$PASS"
-# or keep the password off the command line:
+# the password comes from the environment, never the command line
 ES_PASSWORD="$PASS" test/simulate.sh https://localhost:9200 ../../../certs/ca/ca.crt elastic
 ```
 
@@ -81,8 +75,10 @@ Seed them, refresh the `ti-ip` enrich index, run the tests, then remove them:
 
 ```sh
 CA=../../../certs/ca/ca.crt; ES=https://localhost:9200
-# a curl config file keeps the password out of `ps`:  user = "elastic:<password>"
-RC=./curlrc.local; chmod 600 "$RC"
+# A curl config file keeps the password out of `ps` (printf is a shell
+# builtin, so "$PASS" never reaches a process's argv). 0600 from the start.
+RC=./curlrc.local
+(umask 077; printf 'user = "elastic:%s"\n' "$PASS" > "$RC")
 
 for ip in 198.51.100.23 198.51.100.47; do
   curl -s -K "$RC" --cacert "$CA" -H 'Content-Type: application/json' \
@@ -96,6 +92,8 @@ done
 curl -s -K "$RC" --cacert "$CA" -X POST "$ES/_enrich/policy/ti-ip/_execute"
 
 ES_PASSWORD="$PASS" test/simulate.sh "$ES" "$CA" elastic
+
+# (run the live Fluentd check below here, while the indicators exist)
 
 # clean up
 curl -s -K "$RC" --cacert "$CA" -H 'Content-Type: application/json' \

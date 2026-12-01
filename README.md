@@ -77,9 +77,8 @@ cd ~/my-detections && terraform init && terraform plan
 Two things worth knowing. The provider needs **both** blocks: Kibana resources
 such as `elasticstack_kibana_security_detection_rule` authenticate with
 username and password, while the Elasticsearch block (index templates, ILM,
-ingest pipelines) uses the API key. And the `kibana` block's TLS options vary
-between provider releases — if `terraform init` rejects the block as written,
-either trust `certs/ca/ca.crt` at the OS level or uncomment `insecure = true`.
+ingest pipelines) uses the API key. Both blocks trust the lab CA through
+`ca_file` (Elasticsearch) and `ca_certs` (Kibana); tested with provider 0.17.0.
 
 Index templates and ILM are deliberately left unmanaged by this script, per the
 design: Terraform owns them. Until you define one, Fluentd relies on the
@@ -135,14 +134,9 @@ advanced setting, next to whatever is already there (by default `logs-ti_*`).
 the `ti-indicators` index, the enrich policies, the ingest pipelines and the
 rule; `cti-sync` logs `ti-indicators missing; apply examples/terraform/cti`
 until then. See [`examples/terraform/cti/README.md`](examples/terraform/cti/README.md)
-— it works with `terraform` or `tofu`. Two things to do first:
-
-- The generated `out/terraform/provider.tf` needs `ca_certs = [var.ca_file]`
-  inside its `kibana { ... }` block, or the provider can't verify Kibana's
-  certificate. The example README shows where.
-- Labs deployed before CTI support existed issued a Terraform API key that
-  doesn't cover `ti-*`. Re-issue it with `./deploy.sh up --rotate-keys`, then
-  copy the new `out/terraform/secrets.auto.tfvars`.
+— it works with `terraform` or `tofu`. Labs deployed before CTI support
+existed issued a Terraform API key that doesn't cover `ti-*`: re-issue it with
+`./deploy.sh up --rotate-keys`, then copy the new `out/terraform/*` files.
 
 Removing the example needs a set order, because existing `fluentd-*` indices
 keep `cti-enrich` as their default pipeline: see the example README's
@@ -155,13 +149,53 @@ second run prints `seeded 0 new indicator(s)`. The indicators reach
 Elasticsearch on the next sync (every 15 min); `podman restart cti-sync` (or
 `docker restart cti-sync`) syncs now.
 
+`cti-sync` reads three optional settings from `.env` or the environment of
+`./deploy.sh up` (which keeps them in `.env`):
+
+| Variable | Default | What |
+| --- | --- | --- |
+| `CTI_SYNC_INTERVAL` | `900` | Seconds between syncs |
+| `CTI_FULL_RESYNC` | `86400` | Seconds between full resyncs (which also drop indicators deleted in the platform) |
+| `YETI_TAGS` | empty | Comma-separated YETI tags to import; empty imports every observable with a fresh tag |
+
+From YETI, only observables with at least one *fresh* tag are imported (and,
+with `YETI_TAGS`, a fresh tag from that list). An indicator expires at the
+latest expiry of those tags, or never if one of them never expires.
+
+### End-to-end smoke test
+
+With Mocker checked out next to this repository
+(adjust `../Mocker` otherwise):
+
+```bash
+./deploy.sh up --cti yeti                    # or --cti opencti
+(cd examples/terraform/cti && cp ../../../out/terraform/provider.tf \
+   ../../../out/terraform/secrets.auto.tfvars . && tofu init && tofu apply)
+./deploy.sh cti-seed --mocker-org ../Mocker/org.yaml
+podman restart cti-sync                      # sync now rather than within 15 min
+mocker start --org ../Mocker/org.yaml --fluentd-url http://localhost:9880
+mocker inject iam-key-k8s-pivot-exfil --speed 5
+```
+
+Then:
+
+- Discover on `fluentd-*` with `tags : "cti-match"` shows the CloudTrail,
+  Kubernetes audit and network flow events from the `198.51.100.x` attacker
+  IPs, each with `threat.enrichments`. Benign events have no `threat` field.
+- Within about 10 minutes, Security → Alerts shows alerts from the
+  `cti_ip_match` rule (`CTI - IP indicator match`). It runs every 5 minutes
+  over the last 65 minutes, so events older than that are not matched.
+
 Things worth knowing:
 
 - **Memory.** OpenCTI brings its own OpenSearch, Redis, RabbitMQ, MinIO,
   a worker and connectors; the script warns below 8 GB free (it idles around
   3 GB here). YETI idles around 1.5 GB; the script warns below 4 GB free.
-- **AVX.** YETI's ArangoDB 3.11 needs a CPU with AVX. Without it the script
-  falls back to ArangoDB 3.8.9 and says so.
+- **AVX.** On x86_64, YETI's ArangoDB 3.11 needs a CPU with AVX. Without it
+  the script falls back to ArangoDB 3.8.9 and says so.
+- **YETI's databases have no passwords.** ArangoDB and Redis in the YETI
+  profile run without authentication. They are not published on the host,
+  but any container on the lab's compose network can reach them.
 - **Plain HTTP inside.** `cti-sync` talks to a bundled platform over plain
   HTTP on the compose network. The UIs are published on `127.0.0.1` only:
   OpenCTI on <http://127.0.0.1:8080>, YETI on <http://127.0.0.1:8081>.
