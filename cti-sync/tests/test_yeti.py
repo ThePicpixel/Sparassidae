@@ -131,3 +131,43 @@ def test_create_indicator_existing_missing_tag_tags_it():
 def test_create_indicator_rejects_file():
     with pytest.raises(ValueError):
         YetiAdapter(URL, "k", transport=transport()).create_indicator("a" * 64, "file", [])
+
+
+def test_no_usable_timestamp_skipped_and_fetch_continues():
+    bad = {"id": "7", "type": "ipv4", "value": "192.0.2.7", "tags": [{"name": "x", "fresh": True}]}
+    data = {"observables": [bad] + FIX["observables"], "total": 5}
+    a = YetiAdapter(URL, "k", transport=transport(search=lambda b: data))
+    assert len(list(a.fetch(None))) == 2
+    assert a.skipped == 2
+
+
+def test_create_indicator_lookup_pages_to_exact_match():
+    cap = []
+    target = {"id": "55", "type": "ipv4", "value": "10.0.0.1", "tags": [{"name": "mocker", "last_seen": "2026-11-30T08:00:00Z"}]}
+    other = {"id": "54", "type": "ipv4", "value": "10.0.0.10", "tags": []}
+
+    def search(body):
+        return {"observables": [other] if body["page"] == 0 else [target], "total": 2}
+
+    a = YetiAdapter(URL, "k", transport=transport(cap, search=search), page_size=1)
+    assert a.create_indicator("10.0.0.1", "ipv4-addr", ["mocker"]) is False
+    assert all(r.url.path != "/api/v2/observables/" for r, _ in cap)
+
+
+def test_create_indicator_duplicate_400_treated_as_existing():
+    cap = []
+    state = {"n": 0}
+
+    def search(body):
+        state["n"] += 1  # first lookup misses, the retry lookup finds it
+        obs = [] if state["n"] == 1 else [{"id": "8", "type": "ipv4", "value": "10.0.0.8", "tags": []}]
+        return {"observables": obs, "total": len(obs)}
+
+    def extra(req, body):
+        if req.url.path == "/api/v2/observables/":
+            return httpx.Response(400, json={"detail": "Observable with value 10.0.0.8 already exists"})
+        return httpx.Response(200, json={})
+
+    a = YetiAdapter(URL, "k", transport=transport(cap, search=search, extra=extra))
+    assert a.create_indicator("10.0.0.8", "ipv4-addr", ["mocker"]) is True
+    assert cap[-1][0].url.path == "/api/v2/observables/tag" and cap[-1][1]["ids"] == ["8"]

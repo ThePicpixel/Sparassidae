@@ -85,34 +85,38 @@ class YetiAdapter:
             return r
         raise AssertionError("unreachable")
 
+    def _search(self, query: dict, type_: str | None = None) -> Iterator[dict]:
+        """Yield raw observables matching `query`, following pagination."""
+        page = 0
+        while True:
+            body: dict = {
+                "query": query,
+                "sorting": [["modified", True]],
+                "count": self.page_size,
+                "page": page,
+            }
+            if type_:
+                body["type"] = type_
+            data = self._post(SEARCH_PATH, body).json()
+            batch = data["observables"]
+            yield from batch
+            page += 1
+            if len(batch) < self.page_size or page * self.page_size >= data["total"]:
+                return
+
     def fetch(self, since: datetime | None) -> Iterator[Indicator]:
         self.skipped = 0
         query: dict = {}
         if since is not None:
             query["modified"] = ">" + since.isoformat()
-        page = 0
-        while True:
-            data = self._post(
-                SEARCH_PATH,
-                {
-                    "query": query,
-                    "sorting": [["modified", True]],
-                    "count": self.page_size,
-                    "page": page,
-                },
-            ).json()
-            batch = data["observables"]
-            for o in batch:
-                ind = self._to_indicator(o)
-                if ind is None:
-                    continue
-                # The server filter is inclusive (>=); enforce strict > here.
-                if since is not None and ind.modified_at <= since:
-                    continue
-                yield ind
-            page += 1
-            if len(batch) < self.page_size or page * self.page_size >= data["total"]:
-                return
+        for o in self._search(query):
+            ind = self._to_indicator(o)
+            if ind is None:
+                continue
+            # The server filter is inclusive (>=); enforce strict > here.
+            if since is not None and ind.modified_at <= since:
+                continue
+            yield ind
 
     def _to_indicator(self, o: dict) -> Indicator | None:
         tags = o.get("tags") or []
@@ -126,9 +130,11 @@ class YetiAdapter:
         if mapped is None or not value:
             self.skipped += 1
             return None
-        modified = _dt(o.get("modified")) or max(
-            d for d in (_dt(t.get("last_seen")) for t in tags) if d is not None
-        )
+        seen = [d for d in (_dt(t.get("last_seen")) for t in tags) if d is not None]
+        modified = _dt(o.get("modified")) or (max(seen) if seen else None)
+        if modified is None:  # no usable timestamp
+            self.skipped += 1
+            return None
         expiries = [d for d in (_dt(t.get("expires")) for t in tags) if d is not None]
         return Indicator(
             platform=self.platform,
@@ -147,14 +153,23 @@ class YetiAdapter:
         if type not in _TO_YETI:
             raise ValueError(f"cannot create indicator of type {type!r}")
         ytype = _TO_YETI[type]
-        found = self._post(
-            SEARCH_PATH, {"query": {"value": value}, "type": ytype, "count": 50, "page": 0}
-        ).json()["observables"]
         # Client-side exact match: the server-side value filter is a substring match.
-        existing = next((o for o in found if o.get("value") == value), None)
+        existing = next(
+            (o for o in self._search({"value": value}, ytype) if o.get("value") == value), None
+        )
         if existing is None:
-            self._post(ADD_PATH, {"value": value, "type": ytype, "tags": list(labels)})
-            return True
+            try:
+                self._post(ADD_PATH, {"value": value, "type": ytype, "tags": list(labels)})
+                return True
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code != 400 or "already exists" not in e.response.text:
+                    raise
+                existing = next(
+                    (o for o in self._search({"value": value}, ytype) if o.get("value") == value),
+                    None,
+                )
+                if existing is None:
+                    raise
         have = {t["name"].lower() for t in existing.get("tags") or []}
         missing = [l for l in labels if l.lower() not in have]
         if not missing:
