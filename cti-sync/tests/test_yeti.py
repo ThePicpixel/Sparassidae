@@ -42,7 +42,9 @@ def test_fetch_only_tagged_supported_observables():
     assert [(i.type, i.value) for i in inds] == [("ipv4-addr", "198.51.100.47"), ("domain-name", "Evil.Example")]
     assert inds[0].labels == ("mocker",)
     assert inds[0].valid_until == datetime(2027, 2, 28, 8, tzinfo=timezone.utc)
-    assert inds[1].valid_until == datetime(2027, 1, 15, tzinfo=timezone.utc)
+    # latest expiry among the fresh tags, not the earliest
+    assert inds[1].valid_until == datetime(2027, 2, 28, 8, tzinfo=timezone.utc)
+    assert inds[1].labels == ("lab-seed", "mocker")
     assert inds[0].source_id == "1001" and inds[0].platform == "yeti"
     assert inds[0].modified_at == datetime(2026, 11, 30, 8, tzinfo=timezone.utc)
     assert inds[0].reference == URL + "/observables/1001"
@@ -51,7 +53,11 @@ def test_fetch_only_tagged_supported_observables():
 
 def test_tag_filter_restricts():
     a = make_adapter("yeti", URL, "k", transport=transport(), yeti_tags=("lab-seed",))
-    assert [i.value for i in a.fetch(None)] == ["Evil.Example"]
+    inds = list(a.fetch(None))
+    assert [i.value for i in inds] == ["Evil.Example"]
+    # only the matching tag counts, for labels and for expiry
+    assert inds[0].labels == ("lab-seed",)
+    assert inds[0].valid_until == datetime(2027, 1, 15, tzinfo=timezone.utc)
 
 
 def test_since_filters_on_modified():
@@ -171,3 +177,60 @@ def test_create_indicator_duplicate_400_treated_as_existing():
     a = YetiAdapter(URL, "k", transport=transport(cap, search=search, extra=extra))
     assert a.create_indicator("10.0.0.8", "ipv4-addr", ["mocker"]) is True
     assert cap[-1][0].url.path == "/api/v2/observables/tag" and cap[-1][1]["ids"] == ["8"]
+
+
+def _obs(tags, id_="77"):
+    return {"id": id_, "type": "ipv4", "value": "192.0.2.77",
+            "modified": "2026-11-30T08:00:00Z", "tags": tags}
+
+
+def _tag(name, fresh=True, expires="2027-01-01T00:00:00Z"):
+    return {"name": name, "last_seen": "2026-11-30T08:00:00Z", "expires": expires, "fresh": fresh}
+
+
+def _fetch(obs, **kw):
+    data = {"observables": obs, "total": len(obs)}
+    a = YetiAdapter(URL, "k", transport=transport(search=lambda b: data), **kw)
+    return a, list(a.fetch(None))
+
+
+def test_mixed_fresh_and_stale_tags_use_only_fresh():
+    stale = _tag("old", fresh=False, expires="2026-11-01T00:00:00Z")
+    fresh = _tag("live", expires="2027-03-01T00:00:00Z")
+    _, inds = _fetch([_obs([stale, fresh])])
+    assert len(inds) == 1
+    assert inds[0].labels == ("live",)
+    assert inds[0].valid_until == datetime(2027, 3, 1, tzinfo=timezone.utc)
+
+
+def test_valid_until_is_latest_fresh_expiry():
+    tags = [_tag("a", expires="2027-01-01T00:00:00Z"), _tag("b", expires="2027-06-01T00:00:00Z")]
+    _, inds = _fetch([_obs(tags)])
+    assert inds[0].valid_until == datetime(2027, 6, 1, tzinfo=timezone.utc)
+
+
+def test_never_expiring_fresh_tag_gives_no_valid_until():
+    tags = [_tag("a", expires="2027-01-01T00:00:00Z"), _tag("forever", expires=None)]
+    _, inds = _fetch([_obs(tags)])
+    assert inds[0].valid_until is None
+
+
+def test_all_stale_observable_excluded_not_skipped():
+    a, inds = _fetch([_obs([_tag("old", fresh=False), _tag("older", fresh=False)])])
+    assert inds == []
+    assert a.skipped == 0
+
+
+def test_tag_filter_ignores_stale_matching_tag():
+    # matches the filter only through a stale tag -> excluded
+    obs1 = _obs([_tag("lab-seed", fresh=False), _tag("other")], "1")
+    # stale matching tag plus fresh matching tag -> kept, expiry from the fresh one
+    obs2 = _obs([_tag("lab-seed", fresh=False, expires="2026-11-01T00:00:00Z"),
+                 _tag("LAB-SEED", expires="2027-05-01T00:00:00Z"),
+                 _tag("other", expires=None)], "2")
+    a, inds = _fetch([obs1, obs2], tag_filter=("lab-seed",))
+    assert [i.source_id for i in inds] == ["2"]
+    assert inds[0].labels == ("LAB-SEED",)
+    # the non-matching never-expiring tag does not count
+    assert inds[0].valid_until == datetime(2027, 5, 1, tzinfo=timezone.utc)
+    assert a.skipped == 0

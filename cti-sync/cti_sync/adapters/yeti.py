@@ -119,12 +119,22 @@ class YetiAdapter:
             yield ind
 
     def _to_indicator(self, o: dict) -> Indicator | None:
-        tags = o.get("tags") or []
+        """Map an observable, or None when it is out of scope.
+
+        Only fresh tags count (a tag without a `fresh` field is taken as fresh)
+        and, with a tag filter, only fresh tags matching it. An observable with
+        no such tag is simply excluded, like an untagged one: it is not counted
+        in `skipped`, and a full run removes its doc as stale. valid_until is
+        the latest expiry of those tags, or None if any of them never expires.
+        """
+        tags = [
+            t for t in o.get("tags") or []
+            if t.get("name") and t.get("fresh", True) is not False
+            and (not self.tag_filter or t["name"].lower() in self.tag_filter)
+        ]
+        if not tags:
+            return None
         names = [t["name"] for t in tags]
-        if not names:
-            return None
-        if self.tag_filter and not any(n.lower() in self.tag_filter for n in names):
-            return None
         mapped = _FROM_YETI.get(o.get("type"))
         value = (o.get("value") or "").strip()
         if mapped is None or not value:
@@ -135,7 +145,8 @@ class YetiAdapter:
         if modified is None:  # no usable timestamp
             self.skipped += 1
             return None
-        expiries = [d for d in (_dt(t.get("expires")) for t in tags) if d is not None]
+        expiries = [_dt(t.get("expires")) for t in tags]
+        valid_until = None if None in expiries else max(expiries)
         return Indicator(
             platform=self.platform,
             source_id=str(o["id"]),
@@ -143,7 +154,7 @@ class YetiAdapter:
             value=value,
             hash_algo=mapped[1],
             modified_at=modified,
-            valid_until=min(expiries) if expiries else None,
+            valid_until=valid_until,
             confidence="Not Specified",
             reference=f"{self.url}/observables/{o['id']}",
             labels=tuple(names),
