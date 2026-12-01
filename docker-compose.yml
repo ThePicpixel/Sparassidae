@@ -146,8 +146,230 @@ services:
       - ctisyncstate:/state
     mem_limit: 256m
 
+  # --------------------------------------------------------------------------
+  # Bundled OpenCTI (profile "opencti", deploy.sh --cti opencti). Adapted from
+  # OpenCTI-Platform/docker docker-compose.opensearch.yml (6.9.x): its own
+  # OpenSearch (never es01), one worker, MITRE always on, abuse.ch feeds only
+  # with an Auth-Key (profile "opencti-abusech"). Only the UI is published, on
+  # 127.0.0.1. Heaps and mem_limits are sized for a lab host.
+  opencti-search:
+    profiles: [opencti]
+    image: opensearchproject/opensearch:3.4.0
+    container_name: opencti-search
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - plugins.security.disabled=true
+      # No security plugin, so skip the demo config (which wants an admin password).
+      - DISABLE_INSTALL_DEMO_CONFIG=true
+      - thread_pool.search.queue_size=5000
+      - OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g
+    volumes:
+      - opencti_search:/usr/share/opensearch/data
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health?wait_for_status=yellow >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 60
+      start_period: 30s
+
+  opencti-redis:
+    profiles: [opencti]
+    image: redis:8.4.0
+    container_name: opencti-redis
+    restart: unless-stopped
+    volumes:
+      - opencti_redis:/data
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  opencti-rabbitmq:
+    profiles: [opencti]
+    image: rabbitmq:4.2.3-management
+    container_name: opencti-rabbitmq
+    restart: unless-stopped
+    environment:
+      - RABBITMQ_DEFAULT_USER=${OPENCTI_RABBITMQ_USER}
+      - RABBITMQ_DEFAULT_PASS=${OPENCTI_RABBITMQ_PASSWORD}
+      - RABBITMQ_NODENAME=rabbit01@localhost
+      # Upstream's rabbitmq.conf (max_message_size, consumer_timeout), as args.
+      - RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-rabbit max_message_size 536870912 -rabbit consumer_timeout 86400000
+    volumes:
+      - opencti_amqp:/var/lib/rabbitmq
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 30s
+      retries: 30
+
+  # minio/minio is gone from Docker Hub; upstream switched to the pgsty/silo fork
+  # (same MINIO_* variables, command and mc healthcheck).
+  opencti-minio:
+    profiles: [opencti]
+    image: pgsty/silo:RELEASE.2026-10-26T00-00-00Z
+    container_name: opencti-minio
+    restart: unless-stopped
+    command: server /data
+    environment:
+      - MINIO_ROOT_USER=${OPENCTI_MINIO_USER}
+      - MINIO_ROOT_PASSWORD=${OPENCTI_MINIO_PASSWORD}
+    volumes:
+      - opencti_s3:/data
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  opencti:
+    profiles: [opencti]
+    image: opencti/platform:${OPENCTI_VERSION}
+    container_name: opencti
+    restart: unless-stopped
+    depends_on:
+      opencti-search:
+        condition: service_healthy
+      opencti-redis:
+        condition: service_healthy
+      opencti-rabbitmq:
+        condition: service_healthy
+      opencti-minio:
+        condition: service_healthy
+    environment:
+      - NODE_OPTIONS=--max-old-space-size=1536
+      - APP__PORT=8080
+      - APP__BASE_URL=http://localhost:8080
+      - APP__ADMIN__EMAIL=${OPENCTI_ADMIN_EMAIL}
+      - APP__ADMIN__PASSWORD=${OPENCTI_ADMIN_PASSWORD}
+      - APP__ADMIN__TOKEN=${OPENCTI_ADMIN_TOKEN}
+      - APP__HEALTH_ACCESS_KEY=${OPENCTI_HEALTHCHECK_KEY}
+      - REDIS__HOSTNAME=opencti-redis
+      - REDIS__PORT=6379
+      # Cap the live stream so Redis stays inside its mem_limit.
+      - REDIS__TRIMMING=100000
+      - ELASTICSEARCH__ENGINE_SELECTOR=opensearch
+      - ELASTICSEARCH__URL=http://opencti-search:9200
+      - ELASTICSEARCH__NUMBER_OF_REPLICAS=0
+      - MINIO__ENDPOINT=opencti-minio
+      - MINIO__PORT=9000
+      - MINIO__USE_SSL=false
+      - MINIO__ACCESS_KEY=${OPENCTI_MINIO_USER}
+      - MINIO__SECRET_KEY=${OPENCTI_MINIO_PASSWORD}
+      - RABBITMQ__HOSTNAME=opencti-rabbitmq
+      - RABBITMQ__PORT=5672
+      - RABBITMQ__PORT_MANAGEMENT=15672
+      - RABBITMQ__MANAGEMENT_SSL=false
+      - RABBITMQ__USERNAME=${OPENCTI_RABBITMQ_USER}
+      - RABBITMQ__PASSWORD=${OPENCTI_RABBITMQ_PASSWORD}
+      - SMTP__HOSTNAME=localhost
+      - SMTP__PORT=25
+      - PROVIDERS__LOCAL__STRATEGY=LocalStrategy
+    ports:
+      - "127.0.0.1:8080:8080"
+    mem_limit: 2g
+    healthcheck:
+      # The image ships busybox wget, not curl. $$ defers to the container's own
+      # env, so the key isn't baked into the healthcheck command.
+      test: ["CMD-SHELL", "wget -qO /dev/null \"http://localhost:8080/health?health_access_key=$$APP__HEALTH_ACCESS_KEY\""]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 600s
+
+  opencti-worker:
+    profiles: [opencti]
+    image: opencti/worker:${OPENCTI_VERSION}
+    container_name: opencti-worker
+    restart: unless-stopped
+    depends_on:
+      opencti:
+        condition: service_healthy
+    environment:
+      - OPENCTI_URL=http://opencti:8080
+      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN}
+      - WORKER_LOG_LEVEL=info
+    mem_limit: 512m
+
+  opencti-connector-mitre:
+    profiles: [opencti]
+    image: opencti/connector-mitre:${OPENCTI_VERSION}
+    container_name: opencti-connector-mitre
+    restart: unless-stopped
+    depends_on:
+      opencti:
+        condition: service_healthy
+    environment:
+      - OPENCTI_URL=http://opencti:8080
+      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN}
+      - CONNECTOR_ID=${OPENCTI_CONNECTOR_MITRE_ID}
+      - CONNECTOR_AUTO_CREATE_SERVICE_ACCOUNT=true
+      - CONNECTOR_AUTO_CREATE_SERVICE_ACCOUNT_CONFIDENCE_LEVEL=75
+      - CONNECTOR_LOG_LEVEL=error
+    mem_limit: 768m
+
+  # abuse.ch retired the public CSV exports (410 Gone); the v2 exports carry the
+  # Auth-Key in the URL path. The 6.9.x connectors have no auth-key setting, so
+  # the key goes in via their CSV URL override. Profile "opencti-abusech" is
+  # only added by deploy.sh when ABUSECH_AUTH_KEY is set (--cti-feed-key).
+  opencti-connector-threatfox:
+    profiles: [opencti-abusech]
+    image: opencti/connector-threatfox:${OPENCTI_VERSION}
+    container_name: opencti-connector-threatfox
+    restart: unless-stopped
+    depends_on:
+      opencti:
+        condition: service_healthy
+    environment:
+      - OPENCTI_URL=http://opencti:8080
+      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN}
+      - CONNECTOR_ID=${OPENCTI_CONNECTOR_THREATFOX_ID}
+      - CONNECTOR_NAME=Abuse.ch | ThreatFox
+      - CONNECTOR_SCOPE=ThreatFox
+      - CONNECTOR_LOG_LEVEL=error
+      - THREATFOX_INTERVAL=1
+      - THREATFOX_CSV_URL=https://threatfox-api.abuse.ch/v2/files/exports/${ABUSECH_AUTH_KEY}/recent.csv
+      - THREATFOX_IMPORT_OFFLINE=false
+      - THREATFOX_CREATE_INDICATORS=true
+    mem_limit: 384m
+
+  opencti-connector-urlhaus:
+    profiles: [opencti-abusech]
+    image: opencti/connector-urlhaus:${OPENCTI_VERSION}
+    container_name: opencti-connector-urlhaus
+    restart: unless-stopped
+    depends_on:
+      opencti:
+        condition: service_healthy
+    environment:
+      - OPENCTI_URL=http://opencti:8080
+      - OPENCTI_TOKEN=${OPENCTI_ADMIN_TOKEN}
+      - CONNECTOR_ID=${OPENCTI_CONNECTOR_URLHAUS_ID}
+      - CONNECTOR_NAME=Abuse.ch URLhaus
+      - CONNECTOR_SCOPE=urlhaus
+      - CONNECTOR_LOG_LEVEL=error
+      - CONNECTOR_DURATION_PERIOD=PT6H
+      - URLHAUS_CSV_URL=https://urlhaus-api.abuse.ch/v2/files/exports/${ABUSECH_AUTH_KEY}/recent.csv
+      - URLHAUS_IMPORT_OFFLINE=false
+      - URLHAUS_THREATS_FROM_LABELS=true
+    mem_limit: 384m
+
 volumes:
   esdata:
   kibanadata:
   fluentdbuf:
   ctisyncstate:
+  opencti_search:
+  opencti_s3:
+  opencti_amqp:
+  opencti_redis:

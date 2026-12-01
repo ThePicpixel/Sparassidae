@@ -31,6 +31,8 @@ DEF_FLUENTD_PORT="24224"
 DEF_ES_HEAP="2g"
 DEF_ES_MEM_LIMIT="4g"
 DEF_LICENSE="basic"
+# The cti-sync OpenCTI adapter's GraphQL contract was verified against this tag.
+DEF_OPENCTI_VERSION="6.9.29"
 
 EXTRA_SANS=()
 ROTATE_KEYS="no"
@@ -50,6 +52,21 @@ gen_secret() (
   set +o pipefail
   LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c "${1:-24}"
 )
+
+# Random UUIDv4 (OpenCTI admin token and connector IDs must be UUIDv4).
+gen_uuid() {
+  if [[ -r /proc/sys/kernel/random/uuid ]]; then
+    cat /proc/sys/kernel/random/uuid
+  else
+    python3 -c 'import uuid; print(uuid.uuid4())'
+  fi
+}
+
+validate_uuid4() {
+  local name="$1" value="$2"
+  [[ "$value" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]] \
+    || die "$name must be a lowercase UUIDv4"
+}
 
 json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
@@ -92,6 +109,8 @@ Options:
   --cti-url URL           CTI platform base URL, as seen from the containers
                           (external mode; bundled modes set it)
   --cti-token-file FILE   platform API token, copied to secrets/cti_token (0600)
+  --cti-feed-key KEY      abuse.ch Auth-Key; enables the ThreatFox and URLhaus
+                          connectors (--cti opencti only)
   --mocker-org PATH       mocker org directory (cti-seed only)
   -y, --yes               don't prompt for confirmation
   -h, --help              this
@@ -127,6 +146,7 @@ while [[ $# -gt 0 ]]; do
     --cti-type)     OPT_CTI_TYPE="$2";         shift 2 ;;
     --cti-url)      OPT_CTI_URL="$2";          shift 2 ;;
     --cti-token-file) OPT_CTI_TOKEN_FILE="$2"; shift 2 ;;
+    --cti-feed-key) OPT_ABUSECH_AUTH_KEY="$2"; shift 2 ;;
     --mocker-org)   OPT_MOCKER_ORG="$2";       shift 2 ;;
     -y|--yes)       ASSUME_YES="yes";          shift ;;
     -h|--help)      usage; exit 0 ;;
@@ -397,13 +417,60 @@ load_cti_config() {
       || die "cannot read --cti-token-file $OPT_CTI_TOKEN_FILE"
     [[ -s "$OPT_CTI_TOKEN_FILE" ]] || die "--cti-token-file $OPT_CTI_TOKEN_FILE is empty"
   fi
+
+  load_opencti_config
+}
+
+# Bundled OpenCTI settings. Resolved in every mode, so .env keeps them stable
+# across mode switches and Compose never sees the variables unset.
+load_opencti_config() {
+  OPENCTI_VERSION="$(resolve OPENCTI_VERSION         "$DEF_OPENCTI_VERSION")"
+  OPENCTI_ADMIN_EMAIL="$(resolve OPENCTI_ADMIN_EMAIL "admin@lab.local")"
+  OPENCTI_ADMIN_PASSWORD="$(resolve OPENCTI_ADMIN_PASSWORD   "$(gen_secret 24)")"
+  OPENCTI_ADMIN_TOKEN="$(resolve OPENCTI_ADMIN_TOKEN         "$(gen_uuid)")"
+  OPENCTI_HEALTHCHECK_KEY="$(resolve OPENCTI_HEALTHCHECK_KEY "$(gen_secret 32)")"
+  OPENCTI_MINIO_USER="$(resolve OPENCTI_MINIO_USER           opencti)"
+  OPENCTI_MINIO_PASSWORD="$(resolve OPENCTI_MINIO_PASSWORD   "$(gen_secret 24)")"
+  OPENCTI_RABBITMQ_USER="$(resolve OPENCTI_RABBITMQ_USER     opencti)"
+  OPENCTI_RABBITMQ_PASSWORD="$(resolve OPENCTI_RABBITMQ_PASSWORD "$(gen_secret 24)")"
+  OPENCTI_CONNECTOR_MITRE_ID="$(resolve OPENCTI_CONNECTOR_MITRE_ID         "$(gen_uuid)")"
+  OPENCTI_CONNECTOR_THREATFOX_ID="$(resolve OPENCTI_CONNECTOR_THREATFOX_ID "$(gen_uuid)")"
+  OPENCTI_CONNECTOR_URLHAUS_ID="$(resolve OPENCTI_CONNECTOR_URLHAUS_ID     "$(gen_uuid)")"
+  ABUSECH_AUTH_KEY="$(resolve ABUSECH_AUTH_KEY "")"
+
+  local n
+  for n in OPENCTI_ADMIN_PASSWORD OPENCTI_HEALTHCHECK_KEY \
+           OPENCTI_MINIO_PASSWORD OPENCTI_RABBITMQ_PASSWORD; do
+    validate_secret "$n" "${!n}"
+  done
+  for n in OPENCTI_ADMIN_TOKEN OPENCTI_CONNECTOR_MITRE_ID \
+           OPENCTI_CONNECTOR_THREATFOX_ID OPENCTI_CONNECTOR_URLHAUS_ID; do
+    validate_uuid4 "$n" "${!n}"
+  done
+  for n in OPENCTI_VERSION OPENCTI_ADMIN_EMAIL OPENCTI_MINIO_USER OPENCTI_RABBITMQ_USER; do
+    [[ "${!n}" =~ ^[A-Za-z0-9._@+-]+$ ]] || die "$n may only contain letters, digits and . _ @ + -"
+  done
+  # Goes into the abuse.ch export URL path.
+  if [[ -n "$ABUSECH_AUTH_KEY" && ! "$ABUSECH_AUTH_KEY" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    die "--cti-feed-key may only contain letters, digits, _ and -"
+  fi
+  if [[ -n "${OPT_ABUSECH_AUTH_KEY:-}" && "$CTI_MODE" != "opencti" ]]; then
+    warn "--cti-feed-key is only used with --cti opencti; keeping it in .env for later"
+  fi
 }
 
 # Echoes the compose --profile args for the current CTI_MODE.
 cti_profiles() {
   case "$CTI_MODE" in
     none)            ;;
-    opencti|yeti)    printf '%s\n' "--profile cti --profile $CTI_MODE" ;;
+    opencti)
+      if [[ -n "$ABUSECH_AUTH_KEY" ]]; then
+        printf '%s\n' "--profile cti --profile opencti --profile opencti-abusech"
+      else
+        printf '%s\n' "--profile cti --profile opencti"
+      fi
+      ;;
+    yeti)            printf '%s\n' "--profile cti --profile yeti" ;;
     *)               printf '%s\n' "--profile cti" ;;
   esac
 }
@@ -441,6 +508,20 @@ CTI_TYPE="${CTI_TYPE}"
 CTI_URL="${CTI_URL}"
 CTI_SYNC_VERSION="${CTI_SYNC_VERSION}"
 CTI_SYNC_PASSWORD="${CTI_SYNC_PASSWORD}"
+
+OPENCTI_VERSION="${OPENCTI_VERSION}"
+OPENCTI_ADMIN_EMAIL="${OPENCTI_ADMIN_EMAIL}"
+OPENCTI_ADMIN_PASSWORD="${OPENCTI_ADMIN_PASSWORD}"
+OPENCTI_ADMIN_TOKEN="${OPENCTI_ADMIN_TOKEN}"
+OPENCTI_HEALTHCHECK_KEY="${OPENCTI_HEALTHCHECK_KEY}"
+OPENCTI_MINIO_USER="${OPENCTI_MINIO_USER}"
+OPENCTI_MINIO_PASSWORD="${OPENCTI_MINIO_PASSWORD}"
+OPENCTI_RABBITMQ_USER="${OPENCTI_RABBITMQ_USER}"
+OPENCTI_RABBITMQ_PASSWORD="${OPENCTI_RABBITMQ_PASSWORD}"
+OPENCTI_CONNECTOR_MITRE_ID="${OPENCTI_CONNECTOR_MITRE_ID}"
+OPENCTI_CONNECTOR_THREATFOX_ID="${OPENCTI_CONNECTOR_THREATFOX_ID}"
+OPENCTI_CONNECTOR_URLHAUS_ID="${OPENCTI_CONNECTOR_URLHAUS_ID}"
+ABUSECH_AUTH_KEY="${ABUSECH_AUTH_KEY}"
 EOF
   )
   chmod 600 "$ENV_FILE"
@@ -564,10 +645,72 @@ install_cti_token() {
 # stack here and write secrets/cti_token. Nothing to do for external.
 cti_bundled_up() {
   case "$CTI_MODE" in
-    opencti) : ;;  # TODO(task 8): bundled OpenCTI
+    opencti) opencti_up ;;
     yeti)    : ;;  # TODO(task 10): bundled YETI
     *)       : ;;
   esac
+}
+
+# Writes OPENCTI_ADMIN_TOKEN to secrets/cti_token (0600, cti-sync uid) from
+# inside a container: under rootless podman the existing file belongs to a
+# subuid the host user cannot read. The token travels by env name only (never
+# argv), and the file is only rewritten, and cti-sync recreated, on change.
+install_bundled_token() {
+  local rc=0
+  mkdir -p "$SECRETS_DIR"
+  # The script is single-quoted on purpose: it expands inside the container.
+  # shellcheck disable=SC2016
+  CTI_TOKEN_VALUE="$OPENCTI_ADMIN_TOKEN" \
+    "${RUNTIME[@]}" run --rm -u 0 -e CTI_TOKEN_VALUE \
+    -v "$SECRETS_DIR:/secrets${MOUNT_OPT:-}" "$ES_IMAGE" sh -c '
+      t=/secrets/cti_token; changed=0
+      if [ ! -f "$t" ] || [ "$(cat "$t")" != "$CTI_TOKEN_VALUE" ]; then
+        umask 077
+        printf "%s" "$CTI_TOKEN_VALUE" > "$t.new" && mv -f "$t.new" "$t" || exit 1
+        changed=1
+      fi
+      chown 10001:10001 "$t" && chmod 600 "$t" || exit 1
+      [ "$changed" = 1 ] && exit 10
+      exit 0' || rc=$?
+  case "$rc" in
+    0)  log "secrets/cti_token already holds the OpenCTI admin token" ;;
+    10) CTI_TOKEN_CHANGED="yes"
+        log "wrote the OpenCTI admin token to secrets/cti_token (0600, cti-sync uid)" ;;
+    *)  die "could not write secrets/cti_token" ;;
+  esac
+}
+
+# Bundled OpenCTI: the platform (which pulls in its OpenSearch, Redis, RabbitMQ
+# and MinIO), then the worker and connectors once the platform is healthy.
+opencti_up() {
+  install_bundled_token
+  "${COMPOSE[@]}" up -d opencti
+  wait_healthy opencti 300
+  local -a svcs=(opencti-worker opencti-connector-mitre)
+  if [[ -n "$ABUSECH_AUTH_KEY" ]]; then
+    svcs+=(opencti-connector-threatfox opencti-connector-urlhaus)
+  else
+    # The key was removed: drop the abuse.ch connectors if they are running.
+    "${COMPOSE[@]}" --profile opencti-abusech rm -sf \
+      opencti-connector-threatfox opencti-connector-urlhaus >/dev/null 2>&1 || true
+    dim "abuse.ch feeds (ThreatFox, URLhaus) need an Auth-Key: --cti-feed-key KEY"
+  fi
+  "${COMPOSE[@]}" up -d "${svcs[@]}"
+}
+
+# Warning only: OpenCTI and its dependencies want several GiB on top of the lab.
+# Skipped when the platform already runs, since it then owns that memory.
+cti_memory_check() {
+  [[ "$CTI_MODE" == "opencti" && -r /proc/meminfo ]] || return 0
+  if [[ -n "$("${COMPOSE[@]}" ps -q opencti 2>/dev/null || true)" ]]; then
+    return 0
+  fi
+  local avail_kb
+  avail_kb="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+  if [[ -n "$avail_kb" ]] && (( avail_kb < 8 * 1024 * 1024 )); then
+    warn "MemAvailable is $(( avail_kb / 1024 )) MiB; bundled OpenCTI wants >= 8 GiB free."
+    dim "It may start slowly or be OOM-killed. Consider --cti external instead."
+  fi
 }
 
 # ------------------------------------------------------------- 5. bring-up --
@@ -861,6 +1004,16 @@ CTI
   url             ${CTI_URL}
   cti_sync        ${CTI_SYNC_PASSWORD}     (role: cti_sync)
 "
+    if [[ "$CTI_MODE" == "opencti" ]]; then
+      cti_block+="
+OpenCTI (bundled ${OPENCTI_VERSION})
+  url             http://127.0.0.1:8080
+  email           ${OPENCTI_ADMIN_EMAIL}
+  password        ${OPENCTI_ADMIN_PASSWORD}
+  api token       secrets/cti_token (also OPENCTI_ADMIN_TOKEN in .env)
+  abuse.ch feeds  $([[ -n "$ABUSECH_AUTH_KEY" ]] && echo on || echo 'off (needs --cti-feed-key)')
+"
+    fi
   fi
 
   cat > "$OUT_DIR/credentials.txt" <<EOF
@@ -894,6 +1047,7 @@ do_up() {
   preflight
   write_overrides
   load_config
+  cti_memory_check
   write_env
 
   step "Issuing certificates"
@@ -927,6 +1081,9 @@ do_up() {
   printf '  Kibana         %shttps://localhost:%s%s\n' "$c_grn" "$KIBANA_PORT" "$c_off"
   printf '  Elasticsearch  %shttps://localhost:%s%s\n' "$c_grn" "$ES_PORT" "$c_off"
   printf '  elastic / %s\n' "$ELASTIC_PASSWORD"
+  if [[ "$CTI_MODE" == "opencti" ]]; then
+    printf '  OpenCTI        %shttp://127.0.0.1:8080%s\n' "$c_grn" "$c_off"
+  fi
   dim "The CA is self-signed, so your browser will warn on first visit."
   dim "Full credentials: ./out/credentials.txt"
 }
@@ -956,7 +1113,7 @@ do_clean() {
     [[ "$reply" == "destroy" ]] || die "aborted"
   fi
   # Every CTI profile, whatever the mode, so their containers and volumes go too.
-  "${COMPOSE[@]}" --profile cti --profile opencti --profile yeti down -v --remove-orphans || true
+  "${COMPOSE[@]}" --profile cti --profile opencti --profile opencti-abusech --profile yeti down -v --remove-orphans || true
   # Files chowned to uid 1000 inside a rootless container land on the host as
   # a subuid the invoking user cannot unlink, so unshare the namespace first.
   rm -f "$SCRIPT_DIR/compose.override.yml"
