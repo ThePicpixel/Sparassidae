@@ -11,8 +11,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, NoReturn
 
-import httpx
-
 from cti_sync.adapters import Adapter, make_adapter
 from cti_sync.config import Config
 from cti_sync.model import doc_id, to_doc
@@ -36,9 +34,15 @@ class SyncStats:
     policies: list[str] = field(default_factory=list)
 
 
-def load_state(path: Path) -> SyncState:
+def load_state(path: Path, platform: str | None = None, url: str | None = None) -> SyncState:
+    """Load the saved state. With platform/url given, state saved for a
+    different platform or URL (or by a version that did not record them) is
+    discarded, so the next run is a full one."""
     try:
         raw = json.loads(Path(path).read_text())
+        if platform is not None and (raw.get("platform"), raw.get("url")) != (platform, url):
+            log.info("state was saved for another CTI platform or URL; starting a full sync")
+            return SyncState()
         return SyncState(
             cursor=datetime.fromisoformat(raw["cursor"]) if raw.get("cursor") else None,
             last_full=datetime.fromisoformat(raw["last_full"]) if raw.get("last_full") else None,
@@ -47,10 +51,12 @@ def load_state(path: Path) -> SyncState:
         return SyncState()
 
 
-def save_state(path: Path, state: SyncState) -> None:
+def save_state(path: Path, state: SyncState, platform: str | None = None, url: str | None = None) -> None:
     path = Path(path)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps({
+        "platform": platform,
+        "url": url,
         "cursor": state.cursor.isoformat() if state.cursor else None,
         "last_full": state.last_full.isoformat() if state.last_full else None,
     }))
@@ -87,6 +93,8 @@ def run_once(
     if full:
         if live and stats.upserted == len(live):
             stats.deleted += store.delete_stale(adapter.platform, run_id)
+            # Docs from a platform this deployment no longer syncs (mode switch).
+            stats.deleted += store.delete_other_platforms(adapter.platform)
         else:
             full_done = False
             log.warning(
@@ -110,7 +118,7 @@ def run_forever(
 ) -> NoReturn:
     adapter = make_adapter(cfg.platform, cfg.cti_url, cfg.token, yeti_tags=cfg.yeti_tags)
     store = IndicatorStore(es_client(cfg.es_url, cfg.es_user, cfg.es_password, cfg.es_ca))
-    state = load_state(cfg.state_path)
+    state = load_state(cfg.state_path, cfg.platform, cfg.cti_url)
     failures = 0
     n = 0
     while max_iterations is None or n < max_iterations:
@@ -120,11 +128,11 @@ def run_forever(
                 adapter, store, state, datetime.now(timezone.utc),
                 timedelta(seconds=cfg.full_resync), uuid.uuid4().hex,
             )
-            save_state(cfg.state_path, state)
+            save_state(cfg.state_path, state, cfg.platform, cfg.cti_url)
             log.info(json.dumps(asdict(stats)))
             failures = 0
             delay = cfg.interval
-        except (httpx.HTTPError, RuntimeError) as exc:
+        except Exception as exc:  # noqa: BLE001 -- keep looping; KeyboardInterrupt/SystemExit propagate
             failures += 1
             delay = min(cfg.interval, 30 * 2 ** (failures - 1))
             log.error("sync failed (%s): %s; retrying in %ss", type(exc).__name__, exc, delay)

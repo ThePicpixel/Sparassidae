@@ -109,6 +109,11 @@ class IndicatorStore:
             "filter": [{"term": {"cti.platform": platform}}],
             "must_not": [{"term": {"cti.sync_run": sync_run}}]}})
 
+    def delete_other_platforms(self, platform: str) -> int:
+        """Remove docs another platform left behind (e.g. after a mode switch)."""
+        return self._delete_by_query({"bool": {
+            "must_not": [{"term": {"cti.platform": platform}}]}})
+
     def delete_expired(self, now: datetime) -> int:
         return self._delete_by_query({"range": {"cti.valid_until": {"lt": now.isoformat()}}})
 

@@ -135,9 +135,25 @@ def test_delete_expired_query():
     assert reqs[0].url.query == b"conflicts=proceed&refresh=true"
 
 
+def test_delete_other_platforms_query():
+    reqs = []
+
+    def h(req):
+        reqs.append(req)
+        return httpx.Response(200, json={"deleted": 3})
+
+    assert make(h).delete_other_platforms("yeti") == 3
+    r = reqs[0]
+    assert r.method == "POST" and r.url.path == "/ti-indicators/_delete_by_query"
+    assert r.url.query == b"conflicts=proceed&refresh=true"
+    assert json.loads(r.content) == {"query": {"bool": {
+        "must_not": [{"term": {"cti.platform": "yeti"}}]}}}
+
+
 def test_delete_by_query_404_returns_zero():
     s = make(lambda r: httpx.Response(404))
     assert s.delete_stale("opencti", "r") == 0
+    assert s.delete_other_platforms("opencti") == 0
     assert s.delete_expired(datetime.now(timezone.utc)) == 0
 
 
