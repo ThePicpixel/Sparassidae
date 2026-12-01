@@ -125,9 +125,37 @@ curl -s -K "$RC" --cacert "$CA" "$ES/fluentd-mocker-network-flow-*/_search?q=tag
   with dynamic templates, not fixed properties. A fixed `source` object
   would reject records whose `source` is a string, such as Docker's fluentd
   log driver output (`"source": "stdout"`).
-- Elasticsearch refuses to delete an enrich policy that a pipeline still
-  uses. If a change forces a policy to be replaced, remove `cti-enrich` from
-  the configuration and apply first, or `terraform destroy` and re-apply.
-- `terraform destroy` removes `ti-indicators` and the indicators in it
-  (`deletion_protection = false`). `cti-sync` refills it on its next full
-  resync after a re-apply.
+- Elasticsearch refuses to delete an enrich policy while a pipeline still
+  references it (observed on 9.5: `409 Could not delete policy [...] because
+  a pipeline is referencing it`). If a change forces a policy to be
+  replaced, tear down as below, then apply again.
+
+## Teardown
+
+Every `fluentd-*` index created while `fluentd-cti` existed keeps
+`index.default_pipeline: cti-enrich` in its own settings, and deleting the
+template does not clear it. Elasticsearch 9.5 then refuses to delete the
+pipeline (observed: `pipeline [cti-enrich] cannot be deleted because it is
+the default pipeline for N index(es)`), so a plain `destroy` stops halfway.
+Do it in this order (also before removing `cti-enrich` from the
+configuration):
+
+```sh
+# 1. Stop new fluentd-* indices from picking up the pipeline.
+terraform destroy -target=elasticstack_elasticsearch_index_template.fluentd_cti
+
+# 2. Clear the setting on existing indices. Run it as the `terraform` user
+#    (role dac_terraform has `all` on fluentd-*; password in
+#    out/credentials.txt) or as `elastic`. RC is a curl config file holding
+#    user = "terraform:<password>"; Fluentd keeps writing meanwhile, just
+#    without enrichment.
+curl -s -K "$RC" --cacert "$CA" -H 'Content-Type: application/json' \
+  -X PUT "$ES/fluentd-*/_settings" -d '{"index.default_pipeline": null}'
+
+# 3. Remove the rest.
+terraform destroy
+```
+
+`terraform destroy` removes `ti-indicators` and the indicators in it
+(`deletion_protection = false`). `cti-sync` refills it on its next full
+resync after a re-apply.
