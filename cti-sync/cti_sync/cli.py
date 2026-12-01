@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -11,6 +12,15 @@ from cti_sync.adapters import make_adapter
 from cti_sync.config import Config
 from cti_sync.seed import load_mocker_attacker_ips, seed
 from cti_sync.sync import run_forever
+
+
+def _exit_on_sigterm(signum, frame) -> None:
+    # cti-sync is PID 1 in its container, where SIGTERM has no default action;
+    # turn it into a clean exit so `stop`/`restart` do not wait for SIGKILL.
+    # SystemExit is not caught by the sync loop, and the state file is only
+    # ever replaced atomically, so exiting mid-run is safe.
+    logging.getLogger("cti_sync").info("SIGTERM received; exiting")
+    sys.exit(0)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -22,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    signal.signal(signal.SIGTERM, _exit_on_sigterm)
     if args.command == "run":
         run_forever(Config.from_env(os.environ))
         return 0

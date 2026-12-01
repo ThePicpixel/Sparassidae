@@ -1,3 +1,6 @@
+import os
+import signal
+
 import pytest
 
 from cti_sync import cli
@@ -39,3 +42,24 @@ def test_run_calls_run_forever_not_seed(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "seed", lambda *a: pytest.fail("seed called"))
     assert cli.main(["run"]) == 0
     assert len(ran) == 1
+
+
+def test_sigterm_exits_cleanly(tmp_path, monkeypatch):
+    tok = tmp_path / "tok"
+    tok.write_text("t")
+    for k, v in {"CTI_PLATFORM": "yeti", "CTI_URL": "u", "CTI_TOKEN_FILE": str(tok),
+                 "ES_URL": "e", "ES_USER": "u", "ES_PASSWORD": "p", "ES_CA": "c"}.items():
+        monkeypatch.setenv(k, v)
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def fake_run_forever(cfg):
+        os.kill(os.getpid(), signal.SIGTERM)
+        pytest.fail("SIGTERM did not stop the loop")
+
+    monkeypatch.setattr(cli, "run_forever", fake_run_forever)
+    try:
+        with pytest.raises(SystemExit) as e:
+            cli.main(["run"])
+        assert e.value.code == 0
+    finally:
+        signal.signal(signal.SIGTERM, previous)
