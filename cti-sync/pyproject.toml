@@ -15,7 +15,7 @@ dev = ["pytest>=8"]
 cti-sync = "cti_sync.cli:main"
 
 [tool.setuptools]
-packages = ["cti_sync"]
+packages = ["cti_sync", "cti_sync.adapters"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
