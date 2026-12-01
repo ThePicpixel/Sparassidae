@@ -34,6 +34,7 @@ DEF_LICENSE="basic"
 
 EXTRA_SANS=()
 ROTATE_KEYS="no"
+CTI_TOKEN_CHANGED="no"
 ASSUME_YES="no"
 
 # ----------------------------------------------------------------- helpers --
@@ -553,6 +554,9 @@ install_cti_token() {
   chmod 600 "$SECRETS_DIR/cti_token"
   "${RUNTIME[@]}" run --rm -u 0 -v "$SECRETS_DIR:/secrets${MOUNT_OPT:-}" "$ES_IMAGE" \
     sh -c 'chown 10001:10001 /secrets/cti_token && chmod 600 /secrets/cti_token'
+  # The file is replaced (new inode), and a single-file bind mount keeps the
+  # old one, so do_up must recreate cti-sync for the new token to be seen.
+  CTI_TOKEN_CHANGED="yes"
   log "installed secrets/cti_token (0600, owned by the cti-sync uid)"
 }
 
@@ -912,7 +916,11 @@ do_up() {
   if [[ "$CTI_MODE" != "none" ]]; then
     step "Starting CTI sync (${CTI_MODE})"
     cti_bundled_up
-    "${COMPOSE[@]}" up -d --build cti-sync
+    local -a recreate=()
+    if [[ "$CTI_TOKEN_CHANGED" == "yes" ]]; then
+      recreate=(--force-recreate)
+    fi
+    "${COMPOSE[@]}" up -d --build "${recreate[@]}" cti-sync
   fi
 
   step "Done"
