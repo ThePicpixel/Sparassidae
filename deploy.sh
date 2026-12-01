@@ -33,6 +33,12 @@ DEF_ES_MEM_LIMIT="4g"
 DEF_LICENSE="basic"
 # The cti-sync OpenCTI adapter's GraphQL contract was verified against this tag.
 DEF_OPENCTI_VERSION="6.9.29"
+# The cti-sync YETI adapter's API contract was verified against this tag;
+# ArangoDB as in yeti-docker's prod compose (3.11), pinned to its patch release.
+DEF_YETI_VERSION="2.13.1"
+DEF_YETI_ARANGO_VERSION="3.11.14"
+# Last ArangoDB release that runs without AVX.
+YETI_ARANGO_NOAVX_VERSION="3.8.9"
 
 EXTRA_SANS=()
 ROTATE_KEYS="no"
@@ -432,6 +438,7 @@ load_cti_config() {
   fi
 
   load_opencti_config
+  load_yeti_config
 }
 
 # Bundled OpenCTI settings. Generated and validated only in opencti mode; other
@@ -483,6 +490,39 @@ load_opencti_config() {
   if [[ -n "$ABUSECH_AUTH_KEY" && ! "$ABUSECH_AUTH_KEY" =~ ^[A-Za-z0-9_-]+$ ]]; then
     die "--cti-feed-key may only contain letters, digits, _ and -"
   fi
+}
+
+# Bundled YETI settings, handled like the OpenCTI ones above: generated and
+# validated only in yeti mode, passed through untouched otherwise.
+load_yeti_config() {
+  if [[ "$CTI_MODE" != "yeti" ]]; then
+    local v
+    for v in YETI_VERSION YETI_ARANGO_VERSION YETI_ADMIN_PASSWORD YETI_AUTH_SECRET; do
+      printf -v "$v" '%s' "$(resolve "$v" "")"
+    done
+    return 0
+  fi
+
+  YETI_VERSION="$(resolve YETI_VERSION               "$DEF_YETI_VERSION")"
+  YETI_ARANGO_VERSION="$(resolve YETI_ARANGO_VERSION "$DEF_YETI_ARANGO_VERSION")"
+  YETI_ADMIN_PASSWORD="$(resolve YETI_ADMIN_PASSWORD "$(gen_secret 24)")"
+  YETI_AUTH_SECRET="$(resolve YETI_AUTH_SECRET       "$(gen_secret 64)")"
+
+  # ArangoDB 3.10+ needs AVX.
+  if [[ -r /proc/cpuinfo ]] && ! grep -qw avx /proc/cpuinfo; then
+    if [[ "$YETI_ARANGO_VERSION" != "$YETI_ARANGO_NOAVX_VERSION" ]]; then
+      warn "this CPU has no AVX; using ArangoDB ${YETI_ARANGO_NOAVX_VERSION} instead of ${YETI_ARANGO_VERSION} for YETI"
+    fi
+    YETI_ARANGO_VERSION="$YETI_ARANGO_NOAVX_VERSION"
+  fi
+
+  local n
+  for n in YETI_ADMIN_PASSWORD YETI_AUTH_SECRET; do
+    validate_secret "$n" "${!n}"
+  done
+  for n in YETI_VERSION YETI_ARANGO_VERSION; do
+    [[ "${!n}" =~ ^[A-Za-z0-9._-]+$ ]] || die "$n may only contain letters, digits and . _ -"
+  done
 }
 
 # Echoes the compose --profile args for the current CTI_MODE.
@@ -548,6 +588,11 @@ OPENCTI_CONNECTOR_MITRE_ID="${OPENCTI_CONNECTOR_MITRE_ID}"
 OPENCTI_CONNECTOR_THREATFOX_ID="${OPENCTI_CONNECTOR_THREATFOX_ID}"
 OPENCTI_CONNECTOR_URLHAUS_ID="${OPENCTI_CONNECTOR_URLHAUS_ID}"
 ABUSECH_AUTH_KEY="${ABUSECH_AUTH_KEY}"
+
+YETI_VERSION="${YETI_VERSION}"
+YETI_ARANGO_VERSION="${YETI_ARANGO_VERSION}"
+YETI_ADMIN_PASSWORD="${YETI_ADMIN_PASSWORD}"
+YETI_AUTH_SECRET="${YETI_AUTH_SECRET}"
 EOF
   )
   chmod 600 "$ENV_FILE"
@@ -672,21 +717,22 @@ install_cti_token() {
 cti_bundled_up() {
   case "$CTI_MODE" in
     opencti) opencti_up ;;
-    yeti)    : ;;  # TODO(task 10): bundled YETI
+    yeti)    yeti_up ;;
     *)       : ;;
   esac
 }
 
-# Writes OPENCTI_ADMIN_TOKEN to secrets/cti_token (0600, cti-sync uid) from
-# inside a container: under rootless podman the existing file belongs to a
-# subuid the host user cannot read. The token travels by env name only (never
-# argv), and the file is only rewritten, and cti-sync recreated, on change.
+# Writes a bundled platform's token ($2, described by $1) to secrets/cti_token
+# (0600, cti-sync uid) from inside a container: under rootless podman the
+# existing file belongs to a subuid the host user cannot read. The token
+# travels by env name only (never argv), and the file is only rewritten, and
+# cti-sync recreated, on change.
 install_bundled_token() {
-  local rc=0
+  local what="$1" rc=0
   mkdir -p "$SECRETS_DIR"
   # The script is single-quoted on purpose: it expands inside the container.
   # shellcheck disable=SC2016
-  CTI_TOKEN_VALUE="$OPENCTI_ADMIN_TOKEN" \
+  CTI_TOKEN_VALUE="$2" \
     "${RUNTIME[@]}" run --rm -u 0 -e CTI_TOKEN_VALUE \
     -v "$SECRETS_DIR:/secrets${MOUNT_OPT:-}" "$ES_IMAGE" sh -c '
       t=/secrets/cti_token; changed=0
@@ -699,9 +745,9 @@ install_bundled_token() {
       [ "$changed" = 1 ] && exit 10
       exit 0' || rc=$?
   case "$rc" in
-    0)  log "secrets/cti_token already holds the OpenCTI admin token" ;;
+    0)  log "secrets/cti_token already holds the ${what}" ;;
     10) CTI_TOKEN_CHANGED="yes"
-        log "wrote the OpenCTI admin token to secrets/cti_token (0600, cti-sync uid)" ;;
+        log "wrote the ${what} to secrets/cti_token (0600, cti-sync uid)" ;;
     *)  die "could not write secrets/cti_token" ;;
   esac
 }
@@ -709,7 +755,7 @@ install_bundled_token() {
 # Bundled OpenCTI: the platform (which pulls in its OpenSearch, Redis, RabbitMQ
 # and MinIO), then the worker and connectors once the platform is healthy.
 opencti_up() {
-  install_bundled_token
+  install_bundled_token "OpenCTI admin token" "$OPENCTI_ADMIN_TOKEN"
   "${COMPOSE[@]}" up -d opencti
   wait_healthy opencti 300
   local -a svcs=(opencti-worker opencti-connector-mitre)
@@ -724,17 +770,95 @@ opencti_up() {
   "${COMPOSE[@]}" up -d "${svcs[@]}"
 }
 
-# Warning only: OpenCTI and its dependencies want several GiB on top of the lab.
-# Skipped when the platform already runs, since it then owns that memory.
+# Bundled YETI: ArangoDB and Redis come up with the API; the task worker and
+# the frontend follow once it is healthy. The API key is minted only when
+# secrets/cti_token does not already hold a key this YETI accepts.
+yeti_up() {
+  "${COMPOSE[@]}" up -d yeti-api
+  wait_healthy yeti-api 180
+  if yeti_token_valid; then
+    log "secrets/cti_token already holds a valid YETI API key"
+  else
+    yeti_mint_token
+  fi
+  "${COMPOSE[@]}" up -d yeti-tasks yeti-frontend
+  wait_healthy yeti-frontend 60
+}
+
+# True when secrets/cti_token exists and YETI exchanges it for an access token.
+# A token another platform left behind (e.g. after switching from opencti), or
+# a key from a wiped YETI, is rejected with 401 and gets replaced. The check
+# runs in yeti-api's network namespace and reads the file in the container, so
+# the key never reaches the host's argv or terminal.
+yeti_token_valid() {
+  [[ -f "$SECRETS_DIR/cti_token" ]] || return 1
+  local cid code
+  cid="$("${COMPOSE[@]}" ps -q yeti-api)"
+  [[ -n "$cid" ]] || die "yeti-api is not running"
+  # The script is single-quoted on purpose: it expands inside the container.
+  # shellcheck disable=SC2016
+  code="$("${RUNTIME[@]}" run --rm -u 0 --network "container:$cid" \
+    -v "$SECRETS_DIR:/secrets${MOUNT_OPT:-}" "$ES_IMAGE" sh -c '
+      umask 077
+      printf "x-yeti-apikey: %s\n" "$(cat /secrets/cti_token)" > /tmp/h
+      curl -s -o /dev/null -w "%{http_code}" -X POST -H @/tmp/h \
+        http://127.0.0.1:8000/api/v2/auth/api-token' || true)"
+  case "$code" in
+    200)     return 0 ;;
+    401|403) log "secrets/cti_token is not a key this YETI accepts; minting a new one"
+             return 1 ;;
+    *)       die "could not check secrets/cti_token against YETI (HTTP ${code:-none})" ;;
+  esac
+}
+
+# Creates the YETI admin (YETI_ADMIN_PASSWORD) with YETI's CLI, which also mints
+# an API key, and installs that key as secrets/cti_token. If the admin already
+# exists (its token file was lost), its "default" key is re-issued instead,
+# which revokes the old one. The CLI output holds the key, so it is captured,
+# never printed; the password goes in by env name, not host argv.
+yeti_mint_token() {
+  local cid out key
+  cid="$("${COMPOSE[@]}" ps -q yeti-api)"
+  [[ -n "$cid" ]] || die "yeti-api is not running"
+  # shellcheck disable=SC2016
+  out="$(YETI_ADMIN_PW="$YETI_ADMIN_PASSWORD" "${RUNTIME[@]}" exec -e YETI_ADMIN_PW "$cid" \
+    sh -c 'uv run python yetictl/cli.py create-user admin "$YETI_ADMIN_PW" --admin' 2>&1 || true)"
+  if [[ "$out" != *"API key: admin:"* && "$out" == *"already exists"* ]]; then
+    log "YETI user admin exists; re-issuing its API key"
+    out="$("${RUNTIME[@]}" exec "$cid" uv run python -c '
+from core.schemas.user import UserSensitive
+u = UserSensitive.find(username="admin")
+print("API key: admin:" + u.create_api_key("default"))' 2>&1 || true)"
+  fi
+  if [[ "$out" != *"API key: admin:"* ]]; then
+    printf '%s\n' "$out" | tail -n 5 >&2
+    die "could not create the YETI admin user and API key"
+  fi
+  key="${out##*API key: admin:}"
+  key="${key%%[[:space:]]*}"
+  [[ "$key" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] \
+    || die "YETI's CLI did not return an API key in the expected form"
+  install_bundled_token "YETI API key" "$key"
+}
+
+# Warning only: a bundled platform wants several GiB on top of the lab
+# (OpenCTI >= 8 GiB, YETI >= 4 GiB). Skipped when the platform already runs,
+# since it then owns that memory.
 cti_memory_check() {
-  [[ "$CTI_MODE" == "opencti" && -r /proc/meminfo ]] || return 0
-  if [[ -n "$("${COMPOSE[@]}" ps -q opencti 2>/dev/null || true)" ]]; then
+  [[ -r /proc/meminfo ]] || return 0
+  local svc name want_gib
+  case "$CTI_MODE" in
+    opencti) svc=opencti;  name=OpenCTI; want_gib=8 ;;
+    yeti)    svc=yeti-api; name=YETI;    want_gib=4 ;;
+    *)       return 0 ;;
+  esac
+  if [[ -n "$("${COMPOSE[@]}" ps -q "$svc" 2>/dev/null || true)" ]]; then
     return 0
   fi
   local avail_kb
   avail_kb="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
-  if [[ -n "$avail_kb" ]] && (( avail_kb < 8 * 1024 * 1024 )); then
-    warn "MemAvailable is $(( avail_kb / 1024 )) MiB; bundled OpenCTI wants >= 8 GiB free."
+  if [[ -n "$avail_kb" ]] && (( avail_kb < want_gib * 1024 * 1024 )); then
+    warn "MemAvailable is $(( avail_kb / 1024 )) MiB; bundled ${name} wants >= ${want_gib} GiB free."
     dim "It may start slowly or be OOM-killed. Consider --cti external instead."
   fi
 }
@@ -1039,6 +1163,14 @@ OpenCTI (bundled ${OPENCTI_VERSION})
   api token       secrets/cti_token (also OPENCTI_ADMIN_TOKEN in .env)
   abuse.ch feeds  $([[ -n "$ABUSECH_AUTH_KEY" ]] && echo on || echo 'off (needs --cti-feed-key)')
 "
+    elif [[ "$CTI_MODE" == "yeti" ]]; then
+      cti_block+="
+YETI (bundled ${YETI_VERSION}, ArangoDB ${YETI_ARANGO_VERSION})
+  url             http://127.0.0.1:8081
+  user            admin
+  password        ${YETI_ADMIN_PASSWORD}
+  api key         secrets/cti_token
+"
     fi
   fi
 
@@ -1109,6 +1241,8 @@ do_up() {
   printf '  elastic / %s\n' "$ELASTIC_PASSWORD"
   if [[ "$CTI_MODE" == "opencti" ]]; then
     printf '  OpenCTI        %shttp://127.0.0.1:8080%s\n' "$c_grn" "$c_off"
+  elif [[ "$CTI_MODE" == "yeti" ]]; then
+    printf '  YETI           %shttp://127.0.0.1:8081%s\n' "$c_grn" "$c_off"
   fi
   dim "The CA is self-signed, so your browser will warn on first visit."
   dim "Full credentials: ./out/credentials.txt"
