@@ -515,8 +515,9 @@ load_yeti_config() {
   YETI_ADMIN_PASSWORD="$(resolve YETI_ADMIN_PASSWORD "$(gen_secret 24)")"
   YETI_AUTH_SECRET="$(resolve YETI_AUTH_SECRET       "$(gen_secret 64)")"
 
-  # ArangoDB 3.10+ needs AVX.
-  if [[ -r /proc/cpuinfo ]] && ! grep -qw avx /proc/cpuinfo; then
+  # ArangoDB 3.10+ needs AVX on x86_64 (the flag does not exist elsewhere,
+  # e.g. on arm64, where the default image is fine).
+  if [[ "$(uname -m)" == "x86_64" && -r /proc/cpuinfo ]] && ! grep -qw avx /proc/cpuinfo; then
     if [[ "$YETI_ARANGO_VERSION" != "$YETI_ARANGO_NOAVX_VERSION" ]]; then
       warn "this CPU has no AVX; using ArangoDB ${YETI_ARANGO_NOAVX_VERSION} instead of ${YETI_ARANGO_VERSION} for YETI"
     fi
