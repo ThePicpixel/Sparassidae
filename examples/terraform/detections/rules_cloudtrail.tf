@@ -209,13 +209,17 @@ resource "elasticstack_kibana_security_detection_rule" "t1486_sse_c_copy" {
   }]
 }
 
-resource "elasticstack_kibana_security_detection_rule" "t1485_backup_object_deleted" {
-  name        = "Mocker - Object deleted from a backup bucket"
-  description = "DeleteObject in a bucket matching the backup patterns (variable backup_bucket_patterns). Managed by Terraform (examples/terraform/detections)."
-  type        = "query"
-  language    = "kuery"
+resource "elasticstack_kibana_security_detection_rule" "t1485_copied_then_deleted" {
+  name        = "Mocker - S3 object rewritten then deleted"
+  description = "The same user copies (rewrites) an S3 object and then deletes that same object within 30 minutes: the original is destroyed after being re-encrypted or moved, the last step of cloud ransomware. Managed by Terraform (examples/terraform/detections)."
+  type        = "eql"
+  language    = "eql"
   index       = ["fluentd-*"]
-  query       = "eventSource : \"s3.amazonaws.com\" and eventName : (\"DeleteObject\" or \"DeleteObjects\") and requestParameters.bucketName.keyword : (${local.backup_buckets_kql})"
+  query       = <<-EQL
+    sequence by userIdentity.userName.keyword, requestParameters.bucketName.keyword, requestParameters.key.keyword with maxspan=30m
+      [any where eventName.keyword == "CopyObject"]
+      [any where eventName.keyword in ("DeleteObject", "DeleteObjects")]
+  EQL
   interval    = local.ct_rule_defaults.interval
   from        = local.ct_rule_defaults.from
   severity    = "high"

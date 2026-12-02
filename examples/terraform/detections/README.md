@@ -46,7 +46,6 @@ Defaults match Mocker's `org.yaml`. Override them in a `*.auto.tfvars` file
 | `saas_ips` | Mocker's three SaaS IPs | outbound flow rules |
 | `aws_account_ids` | `["111122223333"]` | bucket shared outside the organisation |
 | `org_bucket_patterns` | `["example-corp-*"]` | upload to a bucket outside the organisation |
-| `backup_bucket_patterns` | `["*backup*"]` | object deleted from a backup bucket |
 | `privileged_role_patterns` | `["*admin*"]` | IAM user assumes a privileged role |
 | `miner_image_patterns` | `xmrig`, `minerd`, `cpuminer`, `nicehash` | pod created with a cryptominer image |
 | `large_flow_bytes` | `50000000` | large outbound transfer |
@@ -73,7 +72,7 @@ small flows from internal hosts to the SaaS IPs.
 | Lambda function code replaced | T1525 | query | `UpdateFunctionCode*` | never called |
 | CodeBuild project source changed | T1195.002 | query | `UpdateProject` with a `source.location` | never called |
 | S3 objects re-encrypted with a customer key | T1486 | query | `CopyObject` with SSE-C headers | never called |
-| Object deleted from a backup bucket | T1485 | query | `DeleteObject(s)` in a bucket matching `backup_bucket_patterns` | no deletes |
+| S3 object rewritten then deleted | T1485 | EQL sequence | same user, bucket and key: `CopyObject`, then `DeleteObject(s)` within 30 min | no copies or deletes |
 | CloudTrail log file deleted from S3 | T1070.004 | query | `DeleteObject(s)` of a key under `AWSLogs/*/CloudTrail/` | no deletes |
 | S3 object versions listed then downloaded | T1530 | EQL sequence | same user and bucket: `ListObjectVersions`, then `GetObject` within 10 min | `GetObject` happens, `ListObjectVersions` never does |
 | IAM user assumes a privileged role | T1528 | query | `AssumeRole` by an IAM user on a role matching `privileged_role_patterns` | benign `AssumeRole` names no role |
@@ -150,3 +149,37 @@ Notes:
 - EQL rejects fields that no index maps, so the pod step checks `hostPID`
   only (the one host-namespace flag Mocker sends); the KQL technique rule
   also checks `hostNetwork`, `hostIPC` and privileged containers.
+
+## Coverage test
+
+`test/coverage.sh` injects Mocker campaigns into the running lab and scores
+the rules against Mocker's own ground truth: every attack event carries
+`mocker.attack_id`, and every alert points at its source events
+(`kibana.alert.ancestors`). The rules never read `mocker.*`; only the test
+does.
+
+```sh
+# Mocker running (mocker start --org org.yaml --fluentd-url http://localhost:9880),
+# both examples applied, attacker IPs seeded with ./deploy.sh cti-seed.
+ES_PASSWORD="$PASS" test/coverage.sh https://localhost:9200 ../../../certs/ca/ca.crt elastic \
+  --mocker "$(command -v mocker)" --speed 10 --benign-minutes 30
+```
+
+It checks, against `test/expected.json`:
+
+- **Techniques:** each technique injected has an alert from its rule(s) on
+  one of its events. T1580 has no standalone rule.
+- **Campaigns:** each campaign rule fires once per injected campaign that
+  lists it (cicd-supply-chain also lists iam-key-k8s-pivot-exfil).
+- **CTI rules:** each fires at least once. Optional: the high-confidence
+  rule (never on YETI data) and the new-terms rule (only the first time a
+  user/IP pair is seen in 7 days, so usually not on a re-run).
+- **False positives:** no alert whose source events lack `mocker.attack_id`,
+  during the injection run and during `--benign-minutes` of benign-only
+  traffic.
+
+It exits 0 only if all of these hold. A full run takes about 15 minutes plus
+the benign period (rules run every 5 minutes; the script waits until the
+alert count has been stable for 6 minutes). Options: `--campaigns a,b` for a
+subset, `--no-cti` without the CTI example, `--control-port` if Mocker's
+control API isn't on 8791.

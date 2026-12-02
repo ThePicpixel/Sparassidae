@@ -32,12 +32,6 @@ variable "org_bucket_patterns" {
   default     = ["example-corp-*"]
 }
 
-variable "backup_bucket_patterns" {
-  description = "Name patterns of buckets holding backups (KQL wildcards)."
-  type        = list(string)
-  default     = ["*backup*"]
-}
-
 variable "privileged_role_patterns" {
   description = "Role ARN patterns that count as privileged (KQL wildcards)."
   type        = list(string)
@@ -51,10 +45,9 @@ locals {
   trusted_cidrs = [for c in concat(var.internal_cidrs, var.corporate_egress_ips) : strcontains(c, "/") ? c : "${c}/32"]
   esql_trusted  = join(", ", [for c in local.trusted_cidrs : "\"${c}\""])
 
-  org_accounts_kql   = join(" or ", [for a in var.aws_account_ids : "\"${a}\""])
-  org_buckets_kql    = join(" or ", var.org_bucket_patterns)
-  backup_buckets_kql = join(" or ", var.backup_bucket_patterns)
-  priv_roles_kql     = join(" or ", var.privileged_role_patterns)
+  org_accounts_kql = join(" or ", [for a in var.aws_account_ids : "\"${a}\""])
+  org_buckets_kql  = join(" or ", var.org_bucket_patterns)
+  priv_roles_kql   = join(" or ", var.privileged_role_patterns)
 
   common_tags = ["Mocker", "terraform"]
 }

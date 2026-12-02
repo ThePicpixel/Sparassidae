@@ -1,0 +1,110 @@
+{
+  "techniques": {
+    "T1562.008": [
+      "Mocker - CloudTrail logging stopped or deleted"
+    ],
+    "T1562.001": [
+      "Mocker - GuardDuty detector disabled or deleted"
+    ],
+    "T1537": [
+      "Mocker - S3 bucket shared outside the organisation"
+    ],
+    "T1098.001": [
+      "Mocker - IAM access key created"
+    ],
+    "T1531": [
+      "Mocker - IAM access key of another user deleted"
+    ],
+    "T1548.005": [
+      "Mocker - IAM user grants itself an inline policy"
+    ],
+    "T1525": [
+      "Mocker - Lambda function code replaced"
+    ],
+    "T1195.002": [
+      "Mocker - CodeBuild project source changed"
+    ],
+    "T1486": [
+      "Mocker - S3 objects re-encrypted with a customer key"
+    ],
+    "T1485": [
+      "Mocker - S3 object rewritten then deleted"
+    ],
+    "T1070.004": [
+      "Mocker - CloudTrail log file deleted from S3"
+    ],
+    "T1530": [
+      "Mocker - S3 object versions listed then downloaded"
+    ],
+    "T1528": [
+      "Mocker - IAM user assumes a privileged role"
+    ],
+    "T1552.005": [
+      "Mocker - EC2 instance credentials used from outside",
+      "Mocker - Connection to the cloud instance metadata service"
+    ],
+    "T1619": [
+      "Mocker - EC2 instance credentials used from outside"
+    ],
+    "T1078.004": [
+      "Mocker - GetCallerIdentity from an unexpected IP"
+    ],
+    "T1567.002": [
+      "Mocker - Upload to a bucket outside the organisation"
+    ],
+    "T1610": [
+      "Mocker - Pod created with host namespaces or privileged"
+    ],
+    "T1496": [
+      "Mocker - Pod created with a cryptominer image"
+    ],
+    "T1041": [
+      "Mocker - Large outbound transfer to an unknown address"
+    ],
+    "T1190": [
+      "Mocker - Inbound connection from an external address"
+    ],
+    "T1580": []
+  },
+  "campaigns": {
+    "iam-key-k8s-pivot-exfil": [
+      "Mocker campaign - iam-key-k8s-pivot-exfil"
+    ],
+    "logging-disabled-exfil": [
+      "Mocker campaign - logging-disabled-exfil"
+    ],
+    "post-incident-cleanup": [
+      "Mocker campaign - post-incident-cleanup"
+    ],
+    "s3-ransomware": [
+      "Mocker campaign - s3-ransomware"
+    ],
+    "iam-privesc-chain": [
+      "Mocker campaign - iam-privesc-chain"
+    ],
+    "imds-ssrf-privesc": [
+      "Mocker campaign - imds-ssrf-privesc"
+    ],
+    "eks-cryptojacking": [
+      "Mocker campaign - eks-cryptojacking"
+    ],
+    "cicd-supply-chain": [
+      "Mocker campaign - cicd-supply-chain",
+      "Mocker campaign - iam-key-k8s-pivot-exfil"
+    ],
+    "lambda-backdoor-persistence": [
+      "Mocker campaign - lambda-backdoor-persistence"
+    ]
+  },
+  "cti_rules": [
+    "CTI - IP indicator match",
+    "CTI - Outbound connection to a CTI-listed address",
+    "CTI - Sensitive cloud API call from a CTI-listed IP",
+    "CTI - Kubernetes API access from a CTI-listed IP",
+    "CTI - CTI-listed IP followed by data movement"
+  ],
+  "cti_rules_optional": [
+    "CTI - High-confidence indicator hit",
+    "CTI - First activity of a user from a CTI-listed IP"
+  ]
+}

@@ -277,6 +277,10 @@ or `cti.match.*`. The queries above work on both.
 Detection rules built on these fields are listed in
 [`examples/terraform/cti/README.md`](examples/terraform/cti/README.md).
 
+Behaviour rules for every Mocker technique and campaign, independent of CTI,
+are in [`examples/terraform/detections/`](examples/terraform/detections/README.md),
+with a coverage test that injects each campaign and scores the rules.
+
 ## Podman (openSUSE Tumbleweed and friends)
 
 The script detects Podman automatically, including behind the `podman-docker`
