@@ -1,7 +1,7 @@
 # Mocker campaign detections and flat CTI fields — design
 
 Date: 2026-12-02
-Status: awaiting approval
+Status: approved 2026-12-02
 Builds on: `2026-12-01-cti-enrichment-design.md` (merged)
 
 ## Intent
@@ -137,6 +137,28 @@ why. Campaigns: iam-key-k8s-pivot-exfil, logging-disabled-exfil,
 post-incident-cleanup, s3-ransomware, iam-privesc-chain, imds-ssrf-privesc,
 eks-cryptojacking, cicd-supply-chain, lambda-backdoor-persistence.
 
+### 2b. CTI-enrichment rules (`examples/terraform/cti/rules.tf`)
+
+Added by the user at approval: rules that use the enrichment itself, next to
+the existing `cti_ip_match` indicator-match rule. They live in the CTI
+example because they need its pipeline and `cti.match.*` fields. They query
+the flat fields (`cti.match.*`) plus native Mocker fields, and are named
+`CTI - <what>`:
+
+| Rule | Type | Logic |
+|---|---|---|
+| Outbound connection to a CTI-listed address | query | flow where `cti.match.field : "destination.ip"` (internal host talking out to a known-bad IP — higher severity than inbound) |
+| Sensitive cloud API call from a CTI-listed IP | query | CloudTrail with `cti.match.field : "source.ip"` and `eventSource` in IAM / STS / CloudTrail / GuardDuty / S3 write calls |
+| Kubernetes API access from a CTI-listed IP | query | k8s audit with `cti.match.field : "source.ip"`, any allowed verb |
+| High-confidence indicator hit | query | `cti.match.confidence : "High"`; severity critical |
+| First activity of a user from a CTI-listed IP | new_terms | CloudTrail with any `cti.match`, new term `userIdentity.userName` + `cti.match.atomic` |
+| CTI-listed IP followed by data movement | EQL sequence | by `userIdentity.userName`, maxspan 30m: an event with a `cti.match`, then an S3 `PutBucketAcl` / `CopyObject` / `DeleteObject` or a large outbound flow |
+
+Each carries an ATT&CK mapping where one fits, plus tags `CTI` and `Mocker`. The
+coverage test (below) includes them; with the seeded attacker IPs, each fires on
+at least one campaign, and none fires on benign traffic (Mocker's benign
+traffic never uses an indicator IP).
+
 ### 3. Coverage test (`examples/terraform/detections/test/`)
 
 A script that, against the running lab:
@@ -149,7 +171,8 @@ A script that, against the running lab:
 4. reports false positives: alerts whose source events carry no
    `mocker.attack_id` after a benign-only period.
 
-Pass criteria: every technique in the rule table above alerts; every
+Pass criteria: every technique in the rule table above alerts; every CTI
+rule fires on at least one campaign; every
 sequence rule fires for its own campaign; zero false positives over a
 30-minute benign-only run.
 
