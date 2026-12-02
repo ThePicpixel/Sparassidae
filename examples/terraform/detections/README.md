@@ -1,0 +1,96 @@
+# Mocker behaviour detections (Terraform example)
+
+Detection rules for the attacker behaviour in
+[Mocker](https://github.com/ThePicpixel/Mocker)'s campaigns: one rule per
+ATT&CK technique that can be told apart from Mocker's benign traffic, plus
+EQL sequence rules for whole campaigns.
+
+The rules read Mocker's **native** fields (`eventName`, `userIdentity.*`,
+`requestParameters.*`, `sourceIPAddress`, `verb`, `objectRef.*`,
+`requestObject.*`, `id.orig_h`, `id.resp_h`, `orig_bytes`…). They never look
+at `mocker.*` or at the attacker's IPs or account: they detect what the
+attacker *does*, so they work whether or not the CTI example
+(`../cti`) is applied, and would work on real logs of the same shape.
+Rules that use CTI hits live in the CTI example.
+
+| File | What |
+|---|---|
+| `variables.tf` | Lab-specific values (your ranges, accounts, bucket and role patterns) |
+| `rules_cloudtrail.tf` | AWS CloudTrail technique rules |
+| `rules_k8s.tf` | Kubernetes audit technique rules |
+| `rules_network.tf` | Network flow technique rules |
+| `rules_campaigns.tf` | One EQL sequence rule per campaign |
+| `test/coverage.sh` | Injects every campaign and scores the rules |
+
+## Apply
+
+Same flow as the CTI example, from this directory:
+
+```sh
+cp ../../../out/terraform/provider.tf ../../../out/terraform/secrets.auto.tfvars .
+tofu init && tofu apply        # or terraform
+```
+
+The copied files hold secrets and are git-ignored, as are `.terraform/`, the
+lock file and state.
+
+## Variables
+
+Defaults match Mocker's `org.yaml`. Override them in a `*.auto.tfvars` file
+(git-ignored) to match your own estate.
+
+| Variable | Default | Used by |
+|---|---|---|
+| `internal_cidrs` | `["10.42.0.0/16"]` | "from an unexpected IP" rules, outbound flow rules |
+| `corporate_egress_ips` | `["203.0.113.5"]` | "from an unexpected IP" rules |
+| `saas_ips` | Mocker's three SaaS IPs | outbound flow rules |
+| `aws_account_ids` | `["111122223333"]` | bucket shared outside the organisation |
+| `org_bucket_patterns` | `["example-corp-*"]` | upload to a bucket outside the organisation |
+| `backup_bucket_patterns` | `["*backup*"]` | object deleted from a backup bucket |
+| `privileged_role_patterns` | `["*admin*"]` | IAM user assumes a privileged role |
+
+## Technique rules
+
+All run every 5 minutes over the last 65 minutes and carry the tags `Mocker`
+and `terraform`. "Benign" is what Mocker's background traffic does:
+CloudTrail `ListBucket`, `GetObject`, `AssumeRole` (no role ARN),
+`DescribeInstances` and `ListUsers` by IAM users from the corporate egress
+IP; Kubernetes service-account calls from internal IPs with no request body;
+small flows from internal hosts to the SaaS IPs.
+
+### CloudTrail
+
+| Rule | ATT&CK | Type | Signal | Why benign traffic doesn't match |
+|---|---|---|---|---|
+| CloudTrail logging stopped or deleted | T1562.008 | query | `StopLogging`, `DeleteTrail`, `UpdateTrail` | never called |
+| GuardDuty detector disabled or deleted | T1562.001 | query | `UpdateDetector` with `enable: false`, `DeleteDetector` | never called |
+| S3 bucket shared outside the organisation | T1537 | query | `PutBucketAcl` granting to a principal not in `aws_account_ids`, or to AllUsers / AuthenticatedUsers | never called |
+| IAM access key created | T1098.001 | query | `CreateAccessKey` | never called |
+| IAM access key of another user deleted | T1531 | ES\|QL | `DeleteAccessKey` where the target user isn't the caller | never called |
+| IAM user grants itself an inline policy | T1548.005 | ES\|QL | `PutUserPolicy` where the target user is the caller | never called |
+| Lambda function code replaced | T1525 | query | `UpdateFunctionCode*` | never called |
+| CodeBuild project source changed | T1195.002 | query | `UpdateProject` with a `source.location` | never called |
+| S3 objects re-encrypted with a customer key | T1486 | query | `CopyObject` with SSE-C headers | never called |
+| Object deleted from a backup bucket | T1485 | query | `DeleteObject(s)` in a bucket matching `backup_bucket_patterns` | no deletes |
+| CloudTrail log file deleted from S3 | T1070.004 | query | `DeleteObject(s)` of a key under `AWSLogs/*/CloudTrail/` | no deletes |
+| S3 object versions listed then downloaded | T1530 | EQL sequence | same user and bucket: `ListObjectVersions`, then `GetObject` within 10 min | `GetObject` happens, `ListObjectVersions` never does |
+| IAM user assumes a privileged role | T1528 | query | `AssumeRole` by an IAM user on a role matching `privileged_role_patterns` | benign `AssumeRole` names no role |
+| EC2 instance credentials used from outside | T1552.005 | ES\|QL | instance-role session (`assumed-role/*/i-*`) calling from an IP outside `internal_cidrs` and `corporate_egress_ips` | no instance-role sessions |
+| GetCallerIdentity from an unexpected IP | T1078.004 | ES\|QL | `GetCallerIdentity` from an IP outside `internal_cidrs` and `corporate_egress_ips` | never called; all benign calls come from the egress IP |
+| Upload to a bucket outside the organisation | T1567.002 | query | `PutObject` to a bucket not matching `org_bucket_patterns` | no uploads |
+
+Notes:
+
+- Two rules use ES|QL because EQL can't compare two fields
+  (`requestParameters.userName` vs `userIdentity.userName`), and two because
+  the IP-range check needs `TO_IP` + `CIDR_MATCH`: Mocker's IP fields are
+  dynamically mapped as text, not `ip`. A `sourceIPAddress` that is an AWS
+  service hostname (`ec2.amazonaws.com`) is skipped, not matched.
+- "IAM user assumes a privileged role" fires on both T1528 (EKS admin role)
+  and T1548.005 (account admin role) events: both campaigns assume an admin
+  role.
+- T1580 (discovery: `DescribeInstances`, `ListBuckets`, `DescribeCluster`)
+  and T1619 (`ListObjectsV2`) look like benign traffic on their own. They
+  only show up inside the campaign sequences, in "EC2 instance credentials
+  used from outside" (T1619 runs on stolen instance credentials) or, with the
+  CTI example, in the CTI rules.
