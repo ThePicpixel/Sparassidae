@@ -113,3 +113,40 @@ Notes:
   only show up inside the campaign sequences, in "EC2 instance credentials
   used from outside" (T1619 runs on stolen instance credentials) or, with the
   CTI example, in the CTI rules.
+
+## Campaign rules
+
+One EQL sequence rule per campaign, named `Mocker campaign - <campaign>`,
+severity critical, tags `Mocker`, `terraform`, `campaign`. Each step reuses
+a technique rule's signal; steps that look like benign traffic on their own
+(GetCallerIdentity, discovery calls) are left out. All nine campaigns are
+covered.
+
+| Campaign | Steps | Joined on |
+|---|---|---|
+| iam-key-k8s-pivot-exfil | privileged `AssumeRole` → pod with `hostPID` → flow ≥ `large_flow_bytes` | attacker IP: `sourceIPAddress` → `sourceIPs` → `id.resp_h` |
+| logging-disabled-exfil | `StopLogging`/`DeleteTrail` → `PutBucketAcl` | user |
+| post-incident-cleanup | `DeleteAccessKey` → delete of a CloudTrail log file | user |
+| s3-ransomware | `ListObjectVersions` → SSE-C `CopyObject` → `DeleteObject` | user and bucket |
+| iam-privesc-chain | `PutUserPolicy` → privileged `AssumeRole` → `CreateAccessKey` → `PutBucketAcl` | user |
+| imds-ssrf-privesc | flow to `169.254.169.254` → call with an EC2 instance-role session | not joined (time order only) |
+| eks-cryptojacking | miner pod → GuardDuty `UpdateDetector`/`DeleteDetector` | attacker IP: `sourceIPs` → `sourceIPAddress` |
+| cicd-supply-chain | CodeBuild source change → privileged `AssumeRole` → pod with `hostPID` | not joined (time order only) |
+| lambda-backdoor-persistence | `CreateAccessKey` → `UpdateFunctionCode*` → `PutObject` to a bucket outside `org_bucket_patterns` | attacker IP (`sourceIPAddress`) |
+
+Notes:
+
+- A sequence can join a different field per step (`[a] by f1 [b] by f2`),
+  which is how three chains cross CloudTrail, Kubernetes audit and flows on
+  the attacker's address.
+- Two chains have no common field between their steps and are ordered in
+  time only. In imds-ssrf-privesc, flows know the host IP and CloudTrail
+  knows the instance ID. In cicd-supply-chain, Mocker switches identity and
+  address after the CodeBuild step. Such a rule can pair steps from two
+  unrelated incidents that fall in the same window.
+- iam-key-k8s-pivot-exfil's steps are a subset of cicd-supply-chain's, so a
+  cicd-supply-chain injection also raises the iam-key-k8s-pivot-exfil alert.
+  That is expected: the pivot really happened in both.
+- EQL rejects fields that no index maps, so the pod step checks `hostPID`
+  only (the one host-namespace flag Mocker sends); the KQL technique rule
+  also checks `hostNetwork`, `hostIPC` and privileged containers.
