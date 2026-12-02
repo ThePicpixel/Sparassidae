@@ -10,7 +10,7 @@ Creates everything Elasticsearch and Kibana need to use the indicators that
 | `enrich.tf` | Match enrich policies `ti-ip`, `ti-domain`, `ti-url`, `ti-hash-sha256`, `ti-hash-md5`, `ti-hash-sha1` |
 | `pipelines.tf`, `pipelines/*.json` | `cti-normalize-network-flow`, `cti-normalize-cloudtrail`, `cti-normalize-k8s-audit`, `cti-enrich` |
 | `fluentd_template.tf` | `fluentd-cti` template: `fluentd-*` indices get `index.default_pipeline = cti-enrich` |
-| `rules.tf` | `CTI - IP indicator match` threat-match detection rule |
+| `rules.tf` | `CTI - IP indicator match` threat-match rule, plus six rules on the enrichment fields (below) |
 | `test/` | `_simulate` cases for `cti-enrich` |
 
 ## What happens to an event
@@ -27,6 +27,10 @@ Creates everything Elasticsearch and Kibana need to use the indicators that
    `matched.{atomic,field,type}`) and the event gets the tag `cti-match`.
 4. Enrichment never blocks ingestion. Any failure is recorded in
    `cti.enrich_error` and the document is indexed anyway.
+5. The hits are also copied into flat keyword lists under `cti.match.*`
+   (`atomic`, `field`, `feed`, `indicator_type`, `confidence`) plus
+   `cti.match.count`, for Discover columns, ES|QL and Lens. Query examples
+   are in the root README, under "Hunting enriched events".
 
 The template only applies to indices created after the apply. Fluentd writes
 daily indices, so existing `fluentd-*` indices are enriched from the next day
@@ -111,6 +115,29 @@ curl -X POST -d 'json={"id.orig_h":"10.0.1.5","id.resp_h":"198.51.100.23"}' \
 # ~10 s later
 curl -s -K "$RC" --cacert "$CA" "$ES/fluentd-mocker-network-flow-*/_search?q=tags:cti-match"
 ```
+
+## Detection rules
+
+| Rule | Type | Fires on | ATT&CK |
+|---|---|---|---|
+| `CTI - IP indicator match` | threat match | `source.ip` or `destination.ip` equals an indicator in `ti-indicators` | — |
+| `CTI - Outbound connection to a CTI-listed address` | query | network flow with `cti.match.field : "destination.ip"` | T1071 |
+| `CTI - Sensitive cloud API call from a CTI-listed IP` | query | CloudTrail call to IAM, STS, CloudTrail, GuardDuty, or an S3 write, from a listed IP | T1078.004 |
+| `CTI - Kubernetes API access from a CTI-listed IP` | query | Kubernetes audit event from a listed IP, not refused (status < 400) | T1078 |
+| `CTI - High-confidence indicator hit` | query | `cti.match.confidence : "High"` (critical) | — |
+| `CTI - First activity of a user from a CTI-listed IP` | new terms | first `userIdentity.userName` + `sourceIPAddress` pair from a listed IP in 7 days | T1078.004 |
+| `CTI - CTI-listed IP followed by data movement` | EQL sequence | same CloudTrail user: a call from a listed IP, then `PutBucketAcl`, `CopyObject`, `PutObject` or `DeleteObject` within 30 min | T1537 |
+
+- The six enrichment rules only see events ingested after this example was
+  applied (they need `cti.match.*`).
+- YETI indicators have no score, so their confidence is `Not Specified` and
+  `CTI - High-confidence indicator hit` only fires on OpenCTI indicators
+  scored 70 or more.
+- The sequence rule correlates on the CloudTrail user. Network flows carry no
+  user, so a large outbound transfer can't be a step; the outbound-connection
+  rule covers it on its own.
+- With `cti-seed`, every Mocker campaign trips at least one of these rules;
+  benign Mocker traffic never uses a listed IP, so it trips none.
 
 ## Notes
 

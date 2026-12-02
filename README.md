@@ -223,6 +223,60 @@ Things worth knowing:
   cti-sync` (or the `docker` equivalents). Removing the `cti-sync` container
   and its `ctisyncstate` volume does the same.
 
+### Hunting enriched events
+
+Each enriched event carries the hits twice:
+
+- `threat.enrichments`: the ECS form, one object per hit (`indicator`,
+  `feed`, `matched.{atomic,field,type}`). It is a `nested` field, so KQL needs
+  the nested syntax and Discover, ES|QL and Lens can't use it as columns.
+- `cti.match.*`: flat copies for everyday use. `atomic`, `field`, `feed`,
+  `indicator_type` and `confidence` are deduplicated keyword lists; `count`
+  is the number of hits.
+
+KQL in Discover (data view `fluentd-*`):
+
+```text
+# every enriched event
+tags : "cti-match"
+
+# flat fields: easiest, and usable as columns
+cti.match.atomic : "198.51.100.23"
+cti.match.field : "destination.ip"            # the event talked TO a listed address
+cti.match.feed : "yeti" and cti.match.count >= 2
+
+# nested form: conditions inside { } must hold on the SAME hit
+threat.enrichments : { matched.atomic : "198.51.100.23" }
+threat.enrichments : { matched.field : "source.ip" and feed.name : "opencti" }
+threat.enrichments : { indicator.confidence : "High" }
+```
+
+ES|QL (Discover → ES|QL, or `POST _query`):
+
+```esql
+FROM fluentd-*
+| WHERE cti.match.count > 0
+| STATS events = COUNT(*), last_seen = MAX(@timestamp) BY cti.match.atomic, cti.match.field
+| SORT events DESC
+```
+
+```esql
+// who used AWS from a listed IP, and how
+FROM fluentd-mocker-aws-cloudtrail-*
+| WHERE cti.match.count > 0
+| STATS calls = COUNT(*) BY `userIdentity.userName.keyword`, `eventName.keyword`
+| SORT calls DESC
+```
+
+`cti.match.*` exists on events ingested after the CTI example was applied.
+The field types (`keyword`, and `ip`/`keyword`/`date` under
+`threat.enrichments`) apply from the next daily index; until older indices
+age out, the data view can show a type conflict on `threat.enrichments.*`
+or `cti.match.*`. The queries above work on both.
+
+Detection rules built on these fields are listed in
+[`examples/terraform/cti/README.md`](examples/terraform/cti/README.md).
+
 ## Podman (openSUSE Tumbleweed and friends)
 
 The script detects Podman automatically, including behind the `podman-docker`
