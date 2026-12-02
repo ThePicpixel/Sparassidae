@@ -1,0 +1,28 @@
+{
+  "index": "fluentd-mocker-network-flow-2026.12.02",
+  "source": {
+    "id.orig_h": "198.51.100.47",
+    "id.resp_h": "198.51.100.23",
+    "id.orig_p": 40000,
+    "id.resp_p": 443,
+    "proto": "tcp"
+  },
+  "expect": {
+    ".cti.match.count": 2,
+    "(.cti.match.field|sort)": [
+      "destination.ip",
+      "source.ip"
+    ],
+    "(.cti.match.atomic|sort)": [
+      "198.51.100.23",
+      "198.51.100.47"
+    ],
+    ".cti.match.indicator_type": [
+      "ipv4-addr"
+    ],
+    ".threat.enrichments|length": 2,
+    ".cti.enrich_error": null,
+    "(.cti.match.feed|length) >= 1": true,
+    "(.cti.match.confidence|length) >= 1": true
+  }
+}

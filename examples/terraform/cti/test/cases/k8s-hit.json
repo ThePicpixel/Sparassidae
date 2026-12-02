@@ -1,12 +1,29 @@
 {
   "index": "fluentd-mocker-k8s-audit-2026.12.01",
-  "source": {"kind": "Event", "verb": "list", "sourceIPs": ["198.51.100.23", "10.0.0.1"]},
+  "source": {
+    "kind": "Event",
+    "verb": "list",
+    "sourceIPs": [
+      "198.51.100.23",
+      "10.0.0.1"
+    ]
+  },
   "expect": {
     ".source.ip": "198.51.100.23",
-    ".sourceIPs": ["198.51.100.23", "10.0.0.1"],
+    ".sourceIPs": [
+      "198.51.100.23",
+      "10.0.0.1"
+    ],
     ".tags|index(\"cti-match\")!=null": true,
     ".threat.enrichments[0].matched.field": "source.ip",
     ".threat.enrichments[0].indicator.ip": "198.51.100.23",
-    ".cti.enrich_error": null
+    ".cti.enrich_error": null,
+    ".cti.match.atomic": [
+      "198.51.100.23"
+    ],
+    ".cti.match.field": [
+      "source.ip"
+    ],
+    ".cti.match.count": 1
   }
 }

@@ -123,6 +123,23 @@
           }
         }
       }
+    },
+    {
+      "script": {
+        "tag": "cti-flat-match-fields",
+        "lang": "painless",
+        "description": "Flat, keyword-friendly copy of threat.enrichments for Discover columns, ES|QL and Lens.",
+        "source": "// Copy threat.enrichments into flat deduplicated arrays under cti.match.\nif (ctx.threat == null || !(ctx.threat instanceof Map)) { return; }\ndef en = ctx.threat.enrichments;\nList entries = new ArrayList();\nif (en instanceof List) { entries.addAll(en); } else if (en instanceof Map) { entries.add(en); }\nif (entries.isEmpty()) { return; }\nMap out = new HashMap();\nfor (String k : params.keys) { out[k] = new ArrayList(); }\nint count = 0;\nfor (def e : entries) {\n  if (!(e instanceof Map)) { continue; }\n  count++;\n  def m = e.matched instanceof Map ? e.matched : new HashMap();\n  def f = e.feed instanceof Map ? e.feed : new HashMap();\n  def i = e.indicator instanceof Map ? e.indicator : new HashMap();\n  Map vals = ['atomic': m.atomic, 'field': m.field, 'feed': f.name, 'indicator_type': i.type, 'confidence': i.confidence];\n  for (String k : params.keys) {\n    def v = vals[k];\n    List vs = v instanceof List ? v : [v];\n    for (def x : vs) {\n      if (x == null) { continue; }\n      String s = x.toString();\n      if (!out[k].contains(s)) { out[k].add(s); }\n    }\n  }\n}\nif (count == 0) { return; }\nMap match = new HashMap();\nfor (String k : params.keys) { if (!out[k].isEmpty()) { match[k] = out[k]; } }\nmatch.count = count;\nif (!(ctx.cti instanceof Map)) { ctx.cti = new HashMap(); }\nctx.cti.match = match;\n",
+        "params": {
+          "keys": [
+            "atomic",
+            "field",
+            "feed",
+            "indicator_type",
+            "confidence"
+          ]
+        }
+      }
     }
   ],
   "on_failure": [

@@ -1,0 +1,15 @@
+{
+  "index": "fluentd-mocker-aws-cloudtrail-2026.12.02",
+  "source": {
+    "eventName": "GetObject",
+    "sourceIPAddress": "10.42.0.9",
+    "cti": {
+      "note": "kept"
+    }
+  },
+  "expect": {
+    ".cti.match": null,
+    ".cti.note": "kept",
+    ".tags": null
+  }
+}
