@@ -58,3 +58,23 @@ locals {
 
   common_tags = ["Mocker", "terraform"]
 }
+
+variable "miner_image_patterns" {
+  description = "Container image patterns of known cryptominers (KQL wildcards)."
+  type        = list(string)
+  default     = ["*xmrig*", "*minerd*", "*cpuminer*", "*nicehash*"]
+}
+
+variable "large_flow_bytes" {
+  description = "Bytes sent in one flow above which an outbound transfer to an unknown address is suspicious. Mocker's benign flows stay under 20 kB."
+  type        = number
+  default     = 50000000
+}
+
+locals {
+  miner_images_kql = join(" or ", var.miner_image_patterns)
+  # Destinations an internal host is expected to talk to.
+  known_dst_cidrs = [for c in concat(var.internal_cidrs, var.saas_ips) : strcontains(c, "/") ? c : "${c}/32"]
+  esql_known_dst  = join(", ", [for c in local.known_dst_cidrs : "\"${c}\""])
+  esql_internal   = join(", ", [for c in var.internal_cidrs : "\"${c}\""])
+}

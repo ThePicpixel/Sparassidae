@@ -48,6 +48,8 @@ Defaults match Mocker's `org.yaml`. Override them in a `*.auto.tfvars` file
 | `org_bucket_patterns` | `["example-corp-*"]` | upload to a bucket outside the organisation |
 | `backup_bucket_patterns` | `["*backup*"]` | object deleted from a backup bucket |
 | `privileged_role_patterns` | `["*admin*"]` | IAM user assumes a privileged role |
+| `miner_image_patterns` | `xmrig`, `minerd`, `cpuminer`, `nicehash` | pod created with a cryptominer image |
+| `large_flow_bytes` | `50000000` | large outbound transfer |
 
 ## Technique rules
 
@@ -79,8 +81,25 @@ small flows from internal hosts to the SaaS IPs.
 | GetCallerIdentity from an unexpected IP | T1078.004 | ES\|QL | `GetCallerIdentity` from an IP outside `internal_cidrs` and `corporate_egress_ips` | never called; all benign calls come from the egress IP |
 | Upload to a bucket outside the organisation | T1567.002 | query | `PutObject` to a bucket not matching `org_bucket_patterns` | no uploads |
 
+### Kubernetes audit
+
+| Rule | ATT&CK | Type | Signal | Why benign traffic doesn't match |
+|---|---|---|---|---|
+| Pod created with host namespaces or privileged | T1610 | query | pod `create` with `hostPID`, `hostNetwork`, `hostIPC` or a privileged container | benign audit events carry no request body |
+| Pod created with a cryptominer image | T1496 | query | pod `create` with an image matching `miner_image_patterns` | as above |
+
+### Network flows
+
+| Rule | ATT&CK | Type | Signal | Why benign traffic doesn't match |
+|---|---|---|---|---|
+| Large outbound transfer to an unknown address | T1041 | ES\|QL | internal source, destination outside `internal_cidrs` and `saas_ips`, `orig_bytes` ≥ `large_flow_bytes` | benign flows go to the SaaS IPs and stay under 20 kB |
+| Inbound connection from an external address | T1190 | ES\|QL | source outside `internal_cidrs` and `corporate_egress_ips`, destination internal | benign flows are all outbound |
+| Connection to the cloud instance metadata service | T1552.005 | query | destination `169.254.169.254` (low severity) | no IMDS traffic |
+
 Notes:
 
+- The container CPU limit isn't used for cryptomining: Mocker sends it as a
+  string (`"8"`), mapped as text, so it can't be compared as a number.
 - Two rules use ES|QL because EQL can't compare two fields
   (`requestParameters.userName` vs `userIdentity.userName`), and two because
   the IP-range check needs `TO_IP` + `CIDR_MATCH`: Mocker's IP fields are
