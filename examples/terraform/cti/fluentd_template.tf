@@ -30,7 +30,7 @@ resource "elasticstack_elasticsearch_index_template" "fluentd_cti" {
         { threat_enrichments_dates = { path_match = "threat.enrichments.*_at", mapping = { type = "date", ignore_malformed = true } } },
         { threat_enrichments_strings = { path_match = "threat.enrichments.*", match_mapping_type = "string", mapping = { type = "keyword", ignore_above = 1024 } } },
         # Flat copies written by cti-enrich (cti.match.*).
-        { cti_match_count = { path_match = "cti.match.count", mapping = { type = "integer", ignore_malformed = true } } },
+        { cti_match_count = { path_match = "cti.match.count", mapping = { type = "long", ignore_malformed = true } } },
         { cti_match_strings = { path_match = "cti.match.*", match_mapping_type = "string", mapping = { type = "keyword", ignore_above = 1024 } } },
       ]
     })

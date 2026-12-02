@@ -11,7 +11,8 @@ Creates everything Elasticsearch and Kibana need to use the indicators that
 | `pipelines.tf`, `pipelines/*.json` | `cti-normalize-network-flow`, `cti-normalize-cloudtrail`, `cti-normalize-k8s-audit`, `cti-enrich` |
 | `fluentd_template.tf` | `fluentd-cti` template: `fluentd-*` indices get `index.default_pipeline = cti-enrich` |
 | `rules.tf` | `CTI - IP indicator match` threat-match rule, plus six rules on the enrichment fields (below) |
-| `test/` | `_simulate` cases for `cti-enrich` |
+| `schema.tf` | empty `fluentd-schema-cti` index mapping `cti.match.*`, so EQL rules run before the first hit |
+| `test/` | `_simulate` cases for `cti-enrich`; `esql-generations.sh` for the README's ES\|QL queries |
 
 ## What happens to an event
 

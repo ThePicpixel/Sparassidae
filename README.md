@@ -256,7 +256,8 @@ ES|QL (Discover → ES|QL, or `POST _query`):
 ```esql
 FROM fluentd-*
 | WHERE cti.match.count > 0
-| STATS events = COUNT(*), last_seen = MAX(@timestamp) BY cti.match.atomic, cti.match.field
+| EVAL atomic = cti.match.atomic::keyword, field = cti.match.field::keyword
+| STATS events = COUNT(*), last_seen = MAX(@timestamp) BY atomic, field
 | SORT events DESC
 ```
 
@@ -270,9 +271,13 @@ FROM fluentd-mocker-aws-cloudtrail-*
 
 `cti.match.*` exists on events ingested after the CTI example was applied.
 The field types (`keyword`, and `ip`/`keyword`/`date` under
-`threat.enrichments`) apply from the next daily index; until older indices
-age out, the data view can show a type conflict on `threat.enrichments.*`
-or `cti.match.*`. The queries above work on both.
+`threat.enrichments`) apply from the next daily index. The daily index that
+was current when you applied the example keeps dynamic types (text +
+`.keyword`), and nothing deletes it for you, so the data view shows a type
+conflict on those fields until you delete it. KQL doesn't mind. In ES|QL,
+convert the string fields with `::keyword` when a query spans both kinds of
+index, as above (`examples/terraform/cti/test/esql-generations.sh` checks
+these queries against both).
 
 Detection rules built on these fields are listed in
 [`examples/terraform/cti/README.md`](examples/terraform/cti/README.md).

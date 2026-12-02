@@ -20,7 +20,9 @@ Rules that use CTI hits live in the CTI example.
 | `rules_k8s.tf` | Kubernetes audit technique rules |
 | `rules_network.tf` | Network flow technique rules |
 | `rules_campaigns.tf` | One EQL sequence rule per campaign |
+| `schema.tf` | Empty `fluentd-schema-mocker-detections` index mapping the fields the EQL / ES\|QL rules use |
 | `test/coverage.sh` | Injects every campaign and scores the rules |
+| `test/schema-check.sh` | Runs every EQL / ES\|QL rule against benign-only data |
 
 ## Apply
 
@@ -33,6 +35,24 @@ tofu init && tofu apply        # or terraform
 
 The copied files hold secrets and are git-ignored, as are `.terraform/`, the
 lock file and state.
+
+## Why an empty index
+
+EQL and ES|QL refuse to run when a field they reference isn't mapped in any
+index they search ("Unknown column"). Mocker's benign traffic never sends
+fields such as `requestParameters.roleArn` or `requestObject.spec.hostPID`,
+so on a fresh lab, before the first campaign, most EQL and ES|QL rules
+would fail on every run. `schema.tf` creates an empty
+`fluentd-schema-mocker-detections` index that maps those fields with the
+types dynamic mapping gives real events, so the rules run from the start
+and no type conflict appears later. If you add a rule that uses a new
+field, add the field there too. `test/schema-check.sh` copies one benign
+event per source into throwaway indices and runs every EQL and ES|QL rule
+against them and the schema index:
+
+```sh
+ES_PASSWORD="$PASS" test/schema-check.sh https://localhost:9200 https://localhost:5601 ../../../certs/ca/ca.crt elastic
+```
 
 ## Variables
 
